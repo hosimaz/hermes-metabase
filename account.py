@@ -1,0 +1,292 @@
+"""Which Metabase account the active Hermes profile uses, and its settings.
+
+Every Hermes profile has its own Metabase account, read only through Hermes:
+
+* **Settings** live in the profile's ``config.yaml`` under
+  ``plugins.entries.metabase.settings``. ``plugin.yaml`` declares them as
+  ``config_schema``, so the Desktop app shows them as a form. The plugin reads
+  them with ``ctx.get_config``, which resolves the profile being served on every
+  call, also on a gateway that serves several profiles.
+* **The credential** is a secret in the profile's ``.env`` (or a secret source
+  such as a vault), read with ``agent.secret_scope.get_secret``: either
+  ``METABASE_API_KEY`` (preferred), or the ``username`` setting plus
+  ``METABASE_PASSWORD``. On a multiplexed gateway a profile only ever sees its
+  own values.
+
+Set them with ``hermes -p <profile> metabase setup``, or by hand::
+
+    hermes -p ops config set plugins.entries.metabase.settings.url https://metabase.example.com
+    hermes -p ops config set plugins.entries.metabase.settings.databases "Shop"
+    # and METABASE_API_KEY in that profile's .env
+
+A profile without its own ``url`` setting is "not configured".
+"""
+from __future__ import annotations
+
+import ipaddress
+import logging
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
+from urllib.parse import urlparse
+
+logger = logging.getLogger(__name__)
+
+PLUGIN_ID = "metabase"
+KEY_ENV = "METABASE_API_KEY"
+PASSWORD_ENV = "METABASE_PASSWORD"
+_TRUE = ("1", "true", "yes", "on")
+
+# Mirrors plugin.yaml's config_schema (a test keeps the two identical).
+SETTINGS: Dict[str, Dict[str, Any]] = {
+    "url": {"type": "str", "default": "", "label": "Metabase URL", "required": True,
+            "description": "Base URL of the Metabase server, e.g. https://metabase.example.com"},
+    "username": {"type": "str", "default": "", "label": "Username",
+                 "description": "Email of the Metabase user for this agent, when signing in with a password "
+                                "instead of an API key."},
+    "databases": {"type": "str", "default": "", "label": "Databases",
+                  "description": "Databases (names or ids, comma-separated) the agent may query and see the "
+                                 "schema of. Empty: every database its Metabase user can query."},
+    "collections": {"type": "str", "default": "", "label": "Collections",
+                    "description": "Collections (names or ids, comma-separated; sub-collections included) whose "
+                                   "questions and dashboards the agent may read and run. Empty: all its user "
+                                   "can see."},
+    "allow_sql": {"type": "bool", "default": True, "label": "Allow SQL",
+                  "description": "Let the agent write and run its own read-only SQL. Off: saved questions "
+                                 "and dashboards only."},
+    "max_rows": {"type": "int", "default": 100, "label": "Max rows",
+                 "description": "Most rows of a result returned to the agent at once."},
+    "max_chars": {"type": "int", "default": 30000, "label": "Max characters",
+                  "description": "Most characters of a result returned to the agent at once."},
+    "export_rows": {"type": "int", "default": 100000, "label": "Max export rows",
+                    "description": "Most rows `hermes metabase … --out FILE` writes to a file."},
+    "timeout": {"type": "int", "default": 120, "label": "Timeout (seconds)",
+                "description": "Seconds to wait for a query."},
+    "ca_file": {"type": "str", "default": "", "label": "CA file",
+                "description": "Absolute path to extra CA certificates (PEM) for a server with a private CA."},
+    "allow_http": {"type": "bool", "default": False, "label": "Allow plain http",
+                   "description": "Allow a plain-http URL that is not localhost (trusted private networks only)."},
+    "audit_log": {"type": "bool", "default": True, "label": "Audit log",
+                  "description": "Log every query the agent runs in the profile's plugin-data folder."},
+    "api_key": {"type": "secret", "env": KEY_ENV, "label": "API key",
+                "description": "A Metabase API key for this agent (Admin → Settings → Authentication → API "
+                               "keys), in a group with only the access it needs."},
+    "password": {"type": "secret", "env": PASSWORD_ENV, "label": "Password",
+                 "description": "Password of the username above, if not using an API key."},
+}
+
+
+class ConfigError(Exception):
+    """The profile's Metabase settings are missing or invalid. Safe to show."""
+
+
+# --------------------------------------------------------------------------- #
+# Hermes routes (bound in register(); replaceable in tests)
+# --------------------------------------------------------------------------- #
+_CTX: Any = None
+
+
+def bind(ctx: Any) -> None:
+    """Remember the plugin context, whose ``get_config`` reads this plugin's settings."""
+    global _CTX
+    _CTX = ctx
+
+
+def _get_config(key: str) -> Any:
+    getter = getattr(_CTX, "get_config", None)
+    if not callable(getter):
+        return None
+    try:
+        return getter(key, default=None)
+    except Exception:  # pragma: no cover - defensive
+        logger.debug("metabase: could not read setting %s", key, exc_info=True)
+        return None
+
+
+def get_secret(name: str) -> Optional[str]:
+    """The active profile's secret, through Hermes. None when unset or unscoped."""
+    try:
+        from agent.secret_scope import get_secret as hermes_get_secret
+    except Exception:  # not running inside Hermes
+        return None
+    try:
+        value = hermes_get_secret(name, None)
+    except Exception:  # UnscopedSecretError: no profile scope while multiplexing
+        return None
+    value = None if value is None else str(value).strip()
+    return value or None
+
+
+def profile_name() -> str:
+    try:
+        return str(getattr(_CTX, "profile_name", "") or "default")
+    except Exception:  # pragma: no cover - defensive
+        return "default"
+
+
+def data_dir() -> Optional[Path]:
+    """This plugin's data folder in the active profile (survives updates and removal)."""
+    try:
+        from plugins.plugin_storage import plugin_data_dir
+    except Exception:
+        return None
+    try:
+        return Path(plugin_data_dir(PLUGIN_ID))
+    except Exception:  # pragma: no cover - defensive
+        logger.debug("metabase: no plugin data dir", exc_info=True)
+        return None
+
+
+# --------------------------------------------------------------------------- #
+# The account
+# --------------------------------------------------------------------------- #
+@dataclass
+class Account:
+    profile: str
+    values: Dict[str, Any] = field(default_factory=dict)
+    secret: Callable[[str], Optional[str]] = field(default=lambda name: get_secret(name))
+
+    def get(self, key: str) -> str:
+        value = self.values.get(key)
+        if value is None:
+            value = SETTINGS.get(key, {}).get("default", "")
+        if isinstance(value, (list, tuple)):
+            return ",".join(str(v) for v in value)
+        return str(value).strip()
+
+    def flag(self, key: str) -> bool:
+        value = self.values.get(key)
+        if value is None:
+            return bool(SETTINGS[key]["default"])
+        if isinstance(value, bool):
+            return value
+        return str(value).strip().lower() in _TRUE
+
+    @property
+    def url(self) -> str:
+        return self.get("url").rstrip("/")
+
+    @property
+    def username(self) -> str:
+        return self.get("username")
+
+    @property
+    def databases(self) -> List[str]:
+        return _csv(self.get("databases"))
+
+    @property
+    def collections(self) -> List[str]:
+        return _csv(self.get("collections"))
+
+    @property
+    def allow_sql(self) -> bool:
+        return self.flag("allow_sql")
+
+    @property
+    def max_rows(self) -> int:
+        return _int(self.get("max_rows"), 100, 1, 2000)
+
+    @property
+    def max_chars(self) -> int:
+        return _int(self.get("max_chars"), 30_000, 2_000, 1_000_000)
+
+    @property
+    def export_rows(self) -> int:
+        return _int(self.get("export_rows"), 100_000, 1, 1_000_000)
+
+    @property
+    def timeout(self) -> float:
+        return float(_int(self.get("timeout"), 120, 5, 900))
+
+    @property
+    def audit_path(self) -> Optional[Path]:
+        if not self.flag("audit_log"):
+            return None
+        folder = data_dir()
+        return folder / "audit.log" if folder is not None else None
+
+    @property
+    def ca_file(self) -> Optional[str]:
+        value = self.get("ca_file")
+        return os.path.expanduser(value) if value else None
+
+    @property
+    def auth_kind(self) -> str:
+        """``api-key``, ``password`` or ``missing``."""
+        if self.secret(KEY_ENV):
+            return "api-key"
+        if self.username and self.secret(PASSWORD_ENV):
+            return "password"
+        return "missing"
+
+    @property
+    def has_credentials(self) -> bool:
+        return self.auth_kind != "missing"
+
+    def credentials(self) -> Dict[str, str]:
+        """``{"api_key": …}`` or ``{"username": …, "password": …}``."""
+        key = self.secret(KEY_ENV)
+        if key:
+            return {"api_key": key}
+        password = self.secret(PASSWORD_ENV)
+        if self.username and password:
+            return {"username": self.username, "password": password}
+        raise ConfigError(
+            f"no Metabase credential for the Hermes profile '{self.profile}': set {KEY_ENV} in that profile's "
+            f"secrets, or the username setting plus {PASSWORD_ENV} (`hermes metabase setup`)")
+
+    def validate(self) -> None:
+        parsed = urlparse(self.url)
+        if parsed.scheme not in ("https", "http") or not parsed.hostname:
+            raise ConfigError(f"the Metabase url setting must be an http(s) URL, got {self.url!r}")
+        if parsed.scheme == "http" and not (_is_local(parsed.hostname) or self.flag("allow_http")):
+            raise ConfigError(
+                "the Metabase url setting uses plain http, which would send data and credentials unencrypted. "
+                "Use https, or turn on allow_http for a trusted private network.")
+        ca = self.ca_file
+        if ca and not os.path.isabs(ca):
+            raise ConfigError(f"the Metabase ca_file setting must be an absolute path, got {ca!r}")
+
+
+def _is_local(host: str) -> bool:
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _csv(value: str) -> List[str]:
+    return [part.strip() for part in value.split(",") if part.strip()]
+
+
+def _int(value: str, default: int, lo: int, hi: int) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return default
+    return max(lo, min(hi, number))
+
+
+def resolve() -> Optional[Account]:
+    """The active profile's account, or None when this profile has no Metabase URL."""
+    values = {key: _get_config(key) for key, spec in SETTINGS.items() if spec["type"] != "secret"}
+    values = {k: v for k, v in values.items() if v is not None}
+    if not str(values.get("url") or "").strip():
+        return None
+    return Account(profile_name(), values)
+
+
+def require() -> Account:
+    acct = resolve()
+    if acct is None:
+        raise ConfigError(not_configured_message())
+    acct.validate()
+    return acct
+
+
+def not_configured_message() -> str:
+    return (f"Metabase is not configured for the Hermes profile '{profile_name()}'. Run `hermes metabase setup` "
+            f"in that profile (or set plugins.entries.metabase.settings.url and {KEY_ENV}).")
