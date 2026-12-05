@@ -3,6 +3,13 @@
 Versions follow [SemVer](https://semver.org): a new tool or setting is a minor
 version, a fix is a patch.
 
+## 1.0.2
+
+- `HERMES_PLUGINS_SHELL_SCRUB=off` in the gateway's environment turns off hiding the secrets from the
+  agent's shell. The hidden-names list is shared by the whole gateway, so on a gateway serving several
+  profiles it also hid the starting profile's own credentials, which its `curl`-based tools still read.
+  The status tool says why the secrets are not hidden.
+
 ## 1.0.1
 
 The read-only SQL check missed three ways to hide a second statement, found in review

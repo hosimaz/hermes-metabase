@@ -582,8 +582,8 @@ class Metabase:
             warnings.append("signing in with a password opens a new Metabase session for each Hermes process; "
                             "an API key (Metabase 0.49+) is simpler and can be revoked on its own")
         if env_scrub.covered() is False:
-            warnings.append("the credential could not be hidden from the agent's shell in this Hermes version or "
-                            "isolation mode: commands the agent runs may see it")
+            warnings.append(f"the credential is not hidden from the agent's shell ({env_scrub.reason()}): "
+                            "commands the agent runs may see it")
         out["audit_log"] = str(acct.audit_path) if acct.audit_path else "off"
         if warnings:
             out["warnings"] = warnings

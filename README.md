@@ -147,6 +147,8 @@ Nothing writes to Metabase: no creating or editing questions, dashboards, collec
 
 **Keeping the credential out of the agent's shell** uses a Hermes internal: Hermes hides its own secrets from the commands the agent runs but has no public way yet for a plugin to add its own, so the plugin adds `METABASE_API_KEY` and `METABASE_PASSWORD` to Hermes' list. It works with plugins running inside Hermes (the default). With `plugins.isolation: host` it cannot, and `metabase_status` warns. Either way the shell runs as the same computer user and could read the profile's files: this keeps the credential out of casual output, it is not a wall.
 
+**On a gateway serving several profiles** this list is shared by the whole gateway: once any profile loads the plugin, the names are hidden from every profile's shell, including the one that started the gateway. If that profile still has tools that read them from the environment (for example `curl`-based skills using the gateway's own credentials), set `HERMES_PLUGINS_SHELL_SCRUB=off` in the gateway's environment *before* enabling the plugin (with systemd, a drop-in such as `~/.config/systemd/user/hermes-gateway.service.d/20-plugins.conf` containing `[Service]` and `Environment=HERMES_PLUGINS_SHELL_SCRUB=off`, then `systemctl --user daemon-reload` and a gateway restart). The status tool then says the secrets are not hidden. A profile served by such a gateway never had its own secrets in the process environment, so this changes nothing for it; it only stops hiding the gateway's own.
+
 ---
 
 ## Settings
