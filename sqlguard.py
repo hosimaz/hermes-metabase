@@ -14,14 +14,21 @@ different databases, it takes the reading that hides less text, so it may refuse
 an unusual but harmless query; it never lets through text it could not see.
 
 * Only ``'…'`` strings, ``"…"`` and backquoted identifiers, ``--`` comments
-  followed by a space and ``/* … */`` comments (not MySQL's executable ``/*! … */``)
-  are skipped. Backslash is never an escape and dollar quotes are not skipped.
+  followed by a space (ended by a line feed or a carriage return) and ``/* … */``
+  comments are skipped; not MySQL's and MariaDB's executable ``/*! … */``,
+  ``/*M! … */`` or hints ``/*+ … */``. A backslash right before a quote inside a
+  string is refused (``E'\''`` and MySQL close the string elsewhere than standard
+  SQL does), and dollar quotes are not skipped.
 * One statement (a trailing ``;`` is fine), starting with SELECT, WITH, VALUES,
   TABLE, SHOW, DESCRIBE or EXPLAIN.
 * No keyword that writes, changes the session or a transaction, or locks
   (outside strings and quoted identifiers), and no function that changes server
   state or runs SQL given as text (``set_config``, ``pg_sleep``, ``dblink``,
   ``query_to_xml``, ``sleep``, ``load_file``…).
+
+SQL the agent writes may not contain Metabase's ``{{…}}`` variables or ``[[…]]``
+optional clauses (``{{#123}}`` would pull in another saved question's query).
+Saved questions may; ``ops`` checks the questions and snippets they refer to.
 
 This cannot see what a database function or view does: connect Metabase to the
 database with a read-only user. The check keeps a well-meaning agent from
@@ -38,7 +45,7 @@ _START = {"select", "with", "values", "table", "show", "describe", "desc", "expl
 _WORDS = {
     # writes and schema changes
     "insert", "update", "delete", "merge", "upsert", "create", "alter", "drop", "truncate", "rename",
-    "grant", "revoke", "copy", "into", "comment", "replace",
+    "grant", "revoke", "copy", "into", "comment",
     # running other code
     "call", "exec", "execute", "do", "prepare", "deallocate", "handler",
     # session, transaction, locks, maintenance
@@ -75,6 +82,9 @@ def _visible(sql: str) -> str:
         if c in ("'", '"', "`"):
             j = i + 1
             while j < n:
+                if sql[j] == "\\" and j + 1 < n and sql[j + 1] == c:
+                    raise UnsafeSQL("a backslash right before a quote inside a string or name is read differently by "
+                                    "different databases; write a quote inside a string as two quotes ('')")
                 if sql[j] == c:
                     if j + 1 < n and sql[j + 1] == c:  # doubled quote inside
                         j += 2
@@ -86,10 +96,10 @@ def _visible(sql: str) -> str:
             out.append(" " if c == "'" else " q ")
             i = j + 1
         elif two == "--" and (i + 2 >= n or sql[i + 2] in " \t\r\n"):
-            j = sql.find("\n", i)
-            i = n if j < 0 else j
+            ends = [k for k in (sql.find("\n", i), sql.find("\r", i)) if k >= 0]
+            i = min(ends) if ends else n
             out.append(" ")
-        elif two == "/*" and sql[i + 2:i + 3] not in ("!", "+"):
+        elif two == "/*" and sql[i + 2:i + 3] not in ("!", "+") and sql[i + 2:i + 4].upper() != "M!":
             j = sql.find("*/", i + 2)
             if j < 0:
                 raise UnsafeSQL("a /* comment is not closed")
@@ -101,8 +111,12 @@ def _visible(sql: str) -> str:
     return "".join(out)
 
 
-def check(sql: str) -> str:
-    """The SQL to send (trailing semicolons removed), or UnsafeSQL with the reason."""
+def check(sql: str, *, saved: bool = False) -> str:
+    """The SQL to send (trailing semicolons removed), or UnsafeSQL with the reason.
+
+    ``saved``: the SQL of a saved question, which may use Metabase's ``{{…}}``
+    variables and ``[[…]]`` optional clauses (the caller checks the questions and
+    snippets they refer to). SQL the agent writes may not."""
     if not isinstance(sql, str) or not sql.strip():
         raise UnsafeSQL("the SQL is empty")
     if len(sql) > MAX_SQL:
@@ -113,7 +127,10 @@ def check(sql: str) -> str:
     while text.endswith(";"):
         text = text[:-1].rstrip()
     visible = _visible(text)
-    # Metabase's optional clauses [[ … ]] and parameters {{ … }} are part of the SQL text.
+    if not saved and ("{{" in visible or "[[" in visible):
+        raise UnsafeSQL("Metabase's {{…}} variables and [[…]] clauses are for saved questions; write the values "
+                        "into the SQL (or run the saved question with parameters)")
+    # In a saved question, optional clauses [[ … ]] are SQL; {{ … }} are values filled in by Metabase.
     code = visible.replace("[[", " ").replace("]]", " ")
     if ";" in code:
         raise UnsafeSQL("only one statement may be run (found a ';' between statements)")
@@ -122,6 +139,11 @@ def check(sql: str) -> str:
     if first not in _START:
         raise UnsafeSQL("only reading queries may be run: start with SELECT, WITH, VALUES, TABLE, SHOW, DESCRIBE "
                         f"or EXPLAIN (got {first.upper() or 'nothing'})")
+    _check_words(words, code)
+    return text
+
+
+def _check_words(words: List[str], code: str) -> None:
     bad = sorted({w for w in words if w in _WORDS})
     if bad:
         raise UnsafeSQL(
@@ -131,7 +153,18 @@ def check(sql: str) -> str:
     if match:
         raise UnsafeSQL(f"the function {match.group(1)}() changes server state or runs other SQL, so it may not be "
                         "used")
-    return text
 
 
-__all__ = ["check", "UnsafeSQL", "MAX_SQL"]
+def check_fragment(sql: str) -> None:
+    """A piece of SQL pasted into a query (a Metabase snippet): no statements, writes or state changes."""
+    if not isinstance(sql, str) or not sql.strip():
+        return
+    if len(sql) > MAX_SQL or "\x00" in sql:
+        raise UnsafeSQL("the snippet is too long or contains a NUL character")
+    code = _visible(sql).replace("[[", " ").replace("]]", " ")
+    if ";" in code:
+        raise UnsafeSQL("the snippet contains a ';'")
+    _check_words([w.lower() for w in _WORD_RE.findall(re.sub(r"\{\{.*?\}\}", " ", code))], code)
+
+
+__all__ = ["check", "check_fragment", "UnsafeSQL", "MAX_SQL"]

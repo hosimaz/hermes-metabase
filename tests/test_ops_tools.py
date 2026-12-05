@@ -114,6 +114,35 @@ def test_a_saved_question_that_writes_is_not_run(env):
     assert not any(r[1] == "/api/card/42/query" for r in fake.requests)
 
 
+def test_ad_hoc_sql_cannot_pull_in_a_saved_question(env):
+    fake, _, _ = env
+    out = call("metabase_run_sql", database="Shop", sql="select * from {{#41}} as f")
+    assert out["kind"] == "not_allowed" and "saved questions" in out["error"] and fake.sql_seen == []
+
+
+def test_what_a_saved_question_pulls_in_is_checked_too(env):
+    fake, _, _ = env
+    fake.cards[50] = stage_card(50, "Uses finance", "select * from {{#41-finance}} f", 8,
+                                tags=[{"id": "t5", "name": "#41-finance", "type": "card", "card-id": 41}])
+    fake.cards[51] = stage_card(51, "Uses sneaky", "select * from {{#42}} f", 8,
+                                tags=[{"id": "t6", "name": "#42", "type": "card", "card-id": 42}])
+    fake.cards[52] = legacy_card(52, "Uses snippet", "select * from orders {{snippet: paid}}", 8,
+                                 tags={"snippet: paid": {"id": "t7", "name": "snippet: paid", "type": "snippet",
+                                                         "snippet-id": 3, "snippet-name": "paid"}})
+    fake.cards[53] = dict(legacy_card(53, "Built on sneaky", "", 8),
+                          dataset_query={"type": "query", "database": 2, "query": {"source-table": "card__42"}})
+    fake.cards[54] = stage_card(54, "Uses allowed", "select * from {{#40}} f", 8,
+                                tags=[{"id": "t8", "name": "#40", "type": "card", "card-id": 40}])
+    fake.snippets[3] = {"id": 3, "content": "where 1 = 1; delete from orders"}
+    for cid, words in ((50, "not in a collection"), (51, "not a reading query"), (52, "snippet"),
+                       (53, "built on another saved question")):
+        out = call("metabase_run_question", id=cid)
+        assert out["kind"] == "not_allowed" and words in out["error"], (cid, out)
+    fake.snippets[3] = {"id": 3, "content": "where status = 'paid'"}
+    assert call("metabase_run_question", id=52)["rows"]
+    assert call("metabase_run_question", id=54)["rows"]
+
+
 @pytest.mark.parametrize("cid,param,expected_type", [(40, {"min": 7000}, "number/="), (44, {"region": "EU"}, "category")])
 def test_question_parameters_in_both_query_formats(env, cid, param, expected_type):
     fake, _, _ = env

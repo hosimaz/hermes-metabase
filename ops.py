@@ -361,9 +361,9 @@ class Metabase:
                 "cards": cards, "url": f"{self.acct.url}/dashboard/{dash.get('id')}"}
 
     # ------------------------------------------------------------------ queries
-    def _guard(self, sql: str, what: str) -> str:
+    def _guard(self, sql: str, what: str, *, saved: bool = False) -> str:
         try:
-            return sqlguard.check(sql)
+            return sqlguard.check(sql, saved=saved)
         except sqlguard.UnsafeSQL as exc:
             raise PolicyError(f"{what}: {exc}") from None
 
@@ -394,11 +394,33 @@ class Metabase:
                               + (", ".join(str(p["slug"]) for p in params) or "none"))
         return out
 
-    def _check_card_sql(self, card: Dict[str, Any]) -> None:
+    def _check_card_sql(self, card: Dict[str, Any], depth: int = 0) -> None:
+        """A saved question may run only if its SQL reads, and so does everything it pulls in: other saved
+        questions (``{{#123}}`` tags, or a query-builder question built on one) and SQL snippets."""
+        label = f"question {card.get('id')} ({card.get('name')!r})"
+        if depth > 5:
+            raise PolicyError(f"{label} refers to saved questions too many levels deep to check")
         sql = native_sql(card)
         if sql is not None:
-            self._guard(sql, f"question {card.get('id')} ({card.get('name')!r}) is not a reading query, so it is "
-                             "not run")
+            self._guard(sql, f"{label} is not a reading query, so it is not run", saved=True)
+        for tag in _template_tags(card):
+            if tag.get("type") == "card" and tag.get("card-id") is not None:
+                try:
+                    self._check_card_sql(self.card(tag["card-id"]), depth + 1)
+                except PolicyError as exc:
+                    raise PolicyError(f"{label} uses another saved question that is not allowed: {exc}") from None
+            elif tag.get("type") == "snippet" and tag.get("snippet-id") is not None:
+                snippet = self.client.call("GET", f"/api/native-query-snippet/{_int_id(tag['snippet-id'], 'snippet')}")
+                try:
+                    sqlguard.check_fragment(str((snippet or {}).get("content") or ""))
+                except sqlguard.UnsafeSQL as exc:
+                    raise PolicyError(f"{label} uses the SQL snippet {tag.get('snippet-name') or tag.get('name')!r}, "
+                                      f"which is not read-only: {exc}") from None
+        for ref in _source_cards(card.get("dataset_query")):
+            try:
+                self._check_card_sql(self.card(ref), depth + 1)
+            except PolicyError as exc:
+                raise PolicyError(f"{label} is built on another saved question that is not allowed: {exc}") from None
 
     def run_question(self, card_id: Any, parameters: Optional[Dict[str, Any]] = None,
                      max_rows: Optional[int] = None) -> Dict[str, Any]:
@@ -594,6 +616,26 @@ class Metabase:
                 fh.write(json.dumps(entry, ensure_ascii=False, default=str) + "\n")
         except OSError:
             pass  # auditing must never break the query it records
+
+
+def _source_cards(query: Any) -> List[int]:
+    """Saved questions a query-builder query is built on or joins (``card__123``, ``source-card``)."""
+    found: List[int] = []
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key in ("source-card", "source_card") and isinstance(value, int):
+                    found.append(value)
+                walk(value)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+        elif isinstance(node, str) and node.startswith("card__") and node[6:].isdigit():
+            found.append(int(node[6:]))
+
+    walk(query)
+    return sorted(set(found))
 
 
 def _cell(value: Any) -> Any:

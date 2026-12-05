@@ -3,6 +3,20 @@
 Versions follow [SemVer](https://semver.org): a new tool or setting is a minor
 version, a fix is a patch.
 
+## 1.0.1
+
+The read-only SQL check missed three ways to hide a second statement, found in review
+and confirmed on PostgreSQL 16 before the first deployment:
+
+- a backslash before a quote inside a string (`E'\''`, and MySQL's `'\''`) is now refused;
+- a `--` comment now ends at a carriage return as well as a line feed;
+- MariaDB's executable `/*M! … */` comments are read as code.
+
+Also: the agent's own SQL may not use Metabase's `{{…}}` references (`{{#123}}` would pull
+in another saved question); a saved question's referenced questions (SQL tags and
+query-builder sources) and SQL snippets are checked like the question itself;
+`replace()` is allowed again.
+
 ## 1.0.0
 
 First release. Needs Hermes v0.22.5 or later.

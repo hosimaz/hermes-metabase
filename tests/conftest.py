@@ -71,6 +71,7 @@ class FakeMetabase:
                             {"id": 10, "name": "Finance", "location": "/"}]
         self.cards = {}
         self.dashboards = {}
+        self.snippets = {}
         self.requests = []
         self.sql_seen = []
         self.rows = [[i, f"c{i}"] for i in range(1, 2001)]
@@ -203,6 +204,8 @@ class FakeMetabase:
         if len(parts) == 7 and parts[0] == "dashboard" and parts[2] == "dashcard":
             self.last_dash_params = data.get("parameters")
             return 202, self.result([[len(data.get("parameters") or [])]], cols=("n",))
+        if len(parts) == 2 and parts[0] == "native-query-snippet":
+            return 200, self.snippets[int(parts[1])]
         if parts == ["search"]:
             q = (query.get("q") or [""])[0].lower()
             items = [{"model": "card", "id": c["id"], "name": c["name"], "database_id": c["database_id"],
