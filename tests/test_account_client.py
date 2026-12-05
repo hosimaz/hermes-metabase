@@ -22,10 +22,16 @@ def test_outside_hermes_there_is_no_secret(monkeypatch):
     assert account.get_secret("METABASE_API_KEY") is None
 
 
-def test_credentials_prefer_the_api_key(clean_env):
+def test_a_named_username_means_password_sign_in(clean_env):
+    # a key next to it (for example inherited from the process environment) does not override the choice
     configure("a", "https://mb.example.com", key="mb_key_123456", username="u@example.test", password="pw123456")
     acct = account.require()
-    assert acct.auth_kind == "api-key" and acct.credentials() == {"api_key": "mb_key_123456"}
+    assert acct.auth_kind == "password" and acct.credentials()["username"] == "u@example.test"
+    configure("k", "https://mb.example.com", key="mb_key_123456")
+    assert account.require().credentials() == {"api_key": "mb_key_123456"}
+    configure("n", "https://mb.example.com", key="mb_key_123456", username="u@example.test")
+    with pytest.raises(account.ConfigError, match="METABASE_PASSWORD"):
+        account.require().credentials()
     configure("b", "https://mb.example.com", username="u@example.test", password="pw123456")
     assert account.require().credentials() == {"username": "u@example.test", "password": "pw123456"}
     configure("c", "https://mb.example.com", password="pw123456")  # no username

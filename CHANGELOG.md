@@ -3,6 +3,12 @@
 Versions follow [SemVer](https://semver.org): a new tool or setting is a minor
 version, a fix is a patch.
 
+## 1.0.3
+
+- A profile that names a `username` always signs in with its password. Before, an API key found anywhere
+  `get_secret` looks (including the environment of a process the profile's shell inherited) won, so
+  `hermes metabase` could act as another account.
+
 ## 1.0.2
 
 - `HERMES_PLUGINS_SHELL_SCRUB=off` in the gateway's environment turns off hiding the secrets from the

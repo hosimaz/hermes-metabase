@@ -213,12 +213,11 @@ class Account:
 
     @property
     def auth_kind(self) -> str:
-        """``api-key``, ``password`` or ``missing``."""
-        if self.secret(KEY_ENV):
-            return "api-key"
-        if self.username and self.secret(PASSWORD_ENV):
-            return "password"
-        return "missing"
+        """``password`` when the profile names a username (an explicit choice, so an API key found in
+        the environment of the process cannot override it), else ``api-key``; or ``missing``."""
+        if self.username:
+            return "password" if self.secret(PASSWORD_ENV) else "missing"
+        return "api-key" if self.secret(KEY_ENV) else "missing"
 
     @property
     def has_credentials(self) -> bool:
@@ -226,15 +225,19 @@ class Account:
 
     def credentials(self) -> Dict[str, str]:
         """``{"api_key": …}`` or ``{"username": …, "password": …}``."""
-        key = self.secret(KEY_ENV)
-        if key:
-            return {"api_key": key}
-        password = self.secret(PASSWORD_ENV)
-        if self.username and password:
-            return {"username": self.username, "password": password}
+        if self.username:
+            password = self.secret(PASSWORD_ENV)
+            if password:
+                return {"username": self.username, "password": password}
+        else:
+            key = self.secret(KEY_ENV)
+            if key:
+                return {"api_key": key}
         raise ConfigError(
-            f"no Metabase credential for the Hermes profile '{self.profile}': set {KEY_ENV} in that profile's "
-            f"secrets, or the username setting plus {PASSWORD_ENV} (`hermes metabase setup`)")
+            f"no Metabase credential for the Hermes profile '{self.profile}': "
+            + (f"the username setting is {self.username!r}, so set {PASSWORD_ENV} in that profile's secrets"
+               if self.username else f"set {KEY_ENV} in that profile's secrets (or the username setting plus "
+                                     f"{PASSWORD_ENV})") + " (`hermes metabase setup`)")
 
     def validate(self) -> None:
         parsed = urlparse(self.url)

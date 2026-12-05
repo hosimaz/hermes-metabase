@@ -170,7 +170,7 @@ Per profile, under `plugins.entries.metabase.settings` in that profile's `config
 | `allow_http` | `false` | Allow plain http for a non-local address (trusted private network only). |
 | `audit_log` | `true` | Log queries to `plugin-data/metabase/audit.log` in the profile's folder. |
 
-Secrets: `METABASE_API_KEY`, or `METABASE_PASSWORD` together with the `username` setting. The API key wins when both are set.
+Secrets: `METABASE_API_KEY`, or `METABASE_PASSWORD` together with the `username` setting. A profile that names a `username` always signs in with the password, so an API key that happens to be in the process environment cannot replace its own account.
 
 ---
 

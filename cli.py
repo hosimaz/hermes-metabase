@@ -233,6 +233,7 @@ def cmd_setup() -> int:
         ctx.set_config("username", username)
         secrets[account.PASSWORD_ENV] = password
     else:
+        ctx.set_config("username", "")
         key = getpass.getpass("API key (hidden; empty keeps the current one): ").strip()
         if key:
             secrets[account.KEY_ENV] = key
