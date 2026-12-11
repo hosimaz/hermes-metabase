@@ -3,6 +3,19 @@
 Versions follow [SemVer](https://semver.org): a new tool or setting is a minor
 version, a fix is a patch.
 
+## 1.1.0
+
+- A profile's secrets now come only from that profile: its `.env`, its secret sources (`hermes secrets`)
+  and administrator-managed values. The plugin no longer falls back to the process environment. Before,
+  `hermes -p <profile> metabase …` run from a shell that held another account's `METABASE_API_KEY` acted as that
+  account when the profile had no value of its own.
+- On a gateway serving several profiles, a call that belongs to no profile gets no secret (it used to
+  be refused by Hermes; the result is the same, "not configured").
+
+**Upgrade note:** if you gave Hermes the credential only through the process environment (a systemd
+`Environment=` line, `op run`, an exported variable), put it in the profile's `.env` or a secret source
+instead: `hermes -p <profile> metabase setup`. `hermes metabase status` shows whether the profile has one.
+
 ## 1.0.3
 
 - A profile that names a `username` always signs in with its password. Before, an API key found anywhere

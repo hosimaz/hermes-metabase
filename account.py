@@ -105,14 +105,37 @@ def _get_config(key: str) -> Any:
 
 
 def get_secret(name: str) -> Optional[str]:
-    """The active profile's secret, through Hermes. None when unset or unscoped."""
+    """The active profile's OWN secret, through Hermes: its ``.env``, secret sources and managed values.
+
+    Never the process environment. Hermes' ``get_secret`` falls back to ``os.environ`` for the profile a
+    process serves as its own, so ``hermes -p echo metabase …`` run from a shell holding someone else's
+    ``METABASE_API_KEY`` would act as that account. A profile must never act as another account, so the
+    plugin reads the profile's secret mapping itself: the scope Hermes installed for this turn, or, with
+    none installed (a single-profile process such as ``hermes metabase`` in a terminal), a fresh build of
+    the profile's own scope.
+
+    On a gateway serving several profiles, a call with no scope installed belongs to no profile:
+    like Hermes' own ``get_secret`` (which raises there), it gets nothing, unless a profile home is
+    explicitly bound to the current context.
+    """
     try:
-        from agent.secret_scope import get_secret as hermes_get_secret
+        from agent import secret_scope
     except Exception:  # not running inside Hermes
         return None
     try:
-        value = hermes_get_secret(name, None)
-    except Exception:  # UnscopedSecretError: no profile scope while multiplexing
+        scope = secret_scope.current_secret_scope()
+        if scope is None:
+            import hermes_constants
+            if secret_scope.is_multiplex_active():
+                home = hermes_constants.get_hermes_home_override()
+                if not home:
+                    return None  # no profile to speak for: never the gateway's default profile
+            else:
+                home = hermes_constants.get_hermes_home()
+            scope = secret_scope.build_profile_secret_scope(Path(home))
+        value = scope.get(name)
+    except Exception:  # pragma: no cover - defensive: no secret is better than a wrong one
+        logger.debug("metabase: could not read the profile's secrets", exc_info=True)
         return None
     value = None if value is None else str(value).strip()
     return value or None

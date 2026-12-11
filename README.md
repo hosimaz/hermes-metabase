@@ -106,6 +106,31 @@ Ask the agent: *"How many orders did we get last week, and how does that compare
 
 ---
 
+## Pinning and updating
+
+Let Hermes install the plugin, so it knows where the plugin came from. There are two ways:
+
+```bash
+# Follow the repository: `update` moves to its newest commit
+hermes plugins install hosimaz/hermes-metabase --enable
+hermes plugins check-updates
+hermes plugins update metabase
+
+# Pin an exact release: nothing moves until you say so
+hermes plugins install hosimaz/hermes-metabase --ref <40-character commit SHA> --enable
+hermes plugins install hosimaz/hermes-metabase --ref <newer SHA> --force      # move the pin
+```
+
+Restart the gateway after either (`hermes gateway restart`).
+
+- **A pinned install refuses `hermes plugins update`**; move it with `install --force --ref`. Pin on production machines.
+- **Releases are tagged** (`v<version>`, see [CHANGELOG.md](CHANGELOG.md)). `git ls-remote https://github.com/hosimaz/hermes-metabase 'v*'` lists the commit SHA of each tag for `--ref`.
+- **Per profile:** Hermes installs into the profile it runs for and tracks the version there. Add `-p <profile>` to each command for every profile that should have the plugin.
+- **A folder you copied or symlinked** into `plugins/` loads, but Hermes does not track it and will not install over it: delete the copy or link first, then install. For a git clone you made yourself, `hermes plugins adopt metabase` starts tracking it.
+- **Several plugins at once:** a pack file (`hermes plugins pack install <file or URL>`) pins a set of plugins to exact commits.
+
+---
+
 ## Several agents on one machine (profiles)
 
 Every Hermes profile is a separate agent. This plugin keeps one Metabase account per profile:
@@ -123,7 +148,7 @@ hermes -p analyst plugins install hosimaz/hermes-metabase --enable
 hermes -p analyst metabase setup
 ```
 
-A process that serves only one profile follows Hermes' own rule for secrets: the profile's `.env` first, then that process's environment. Don't put another account's `METABASE_API_KEY` in the environment of a service that runs a profile.
+The credential is only ever read from the profile itself: its `.env`, its secret sources and administrator-managed values. A `METABASE_API_KEY` that happens to be in the process environment (an exported variable, a systemd `Environment=` line, another agent's shell) is never used, so a profile cannot act as someone else's account by accident.
 
 ---
 
