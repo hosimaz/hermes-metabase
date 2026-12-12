@@ -15,6 +15,7 @@ def _real(monkeypatch, scope, built, multiplex=False, override=None):
     """The real ``account.get_secret`` (the autouse fixture replaces it) against a stand-in Hermes,
     with another account's value sitting in the process environment."""
     monkeypatch.undo()
+    account._OWN_SCOPES.clear()
     monkeypatch.setenv(ENV, DECOY)
     agent = types.ModuleType("agent")
     ss = types.ModuleType("agent.secret_scope")
@@ -58,3 +59,34 @@ def test_a_failing_hermes_gives_no_secret(monkeypatch):
     get = _real(monkeypatch, None, {})
     sys.modules["agent.secret_scope"].build_profile_secret_scope = lambda home: 1 / 0
     assert get(ENV) is None
+
+
+def _launch(monkeypatch, scope, built, stamped, process_home="/profiles/echo", override=None):
+    get = _real(monkeypatch, scope, built, multiplex=True, override=override)
+    sys.modules["agent.secret_scope"].current_secret_scope_home = lambda: stamped
+    sys.modules["hermes_constants"].get_process_hermes_home = lambda: Path(process_home)
+    return get
+
+
+def test_launch_profile_scope_is_not_trusted_for_secrets(monkeypatch):
+    """On a gateway serving several profiles Hermes binds the launch profile a scope that also holds the
+    launch environment. The profile's own files are read instead, so the environment is never used."""
+    built = {}
+    get = _launch(monkeypatch, {ENV: DECOY}, built, stamped=None, override="/profiles/echo")
+    assert get(ENV) == "built-/profiles/echo"
+    built = {"/profiles/echo": {}}
+    get = _launch(monkeypatch, {ENV: DECOY}, built, stamped="/profiles/echo", override="/profiles/echo")
+    assert get(ENV) is None
+
+
+def test_a_routed_profile_scope_is_the_answer(monkeypatch):
+    built = {}
+    get = _launch(monkeypatch, {ENV: "routed"}, built, stamped="/profiles/beta", override="/profiles/beta")
+    assert get(ENV) == "routed" and built == {}
+
+
+def test_own_scope_is_built_once_per_profile(monkeypatch):
+    calls = []
+    get = _real(monkeypatch, None, {})
+    sys.modules["agent.secret_scope"].build_profile_secret_scope = lambda home: calls.append(home) or {ENV: "own"}
+    assert get(ENV) == "own" and get(ENV) == "own" and len(calls) == 1

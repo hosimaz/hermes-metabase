@@ -3,6 +3,17 @@
 Versions follow [SemVer](https://semver.org): a new tool or setting is a minor
 version, a fix is a patch.
 
+## 1.1.1
+
+- The profile a gateway is started as now follows the same rule as every other profile when the gateway
+  serves several profiles. Hermes binds that profile a secret scope that also carries the gateway's
+  launch environment, and the plugin used it, so a credential set only in the gateway's environment
+  (a systemd `Environment=` or `EnvironmentFile=` line) was accepted there. The profile's own files are
+  now read instead. If that profile's credential is only in the gateway's environment, move it into the
+  profile's `.env` before upgrading.
+- The profile's own secrets are built once and kept for up to a minute (or until its `.env` changes)
+  instead of on every read.
+
 ## 1.1.0
 
 - A profile's secrets now come only from that profile: its `.env`, its secret sources (`hermes secrets`)

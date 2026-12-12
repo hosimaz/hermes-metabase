@@ -104,13 +104,58 @@ def _get_config(key: str) -> Any:
         return None
 
 
+_OWN_SCOPES: Dict[str, Any] = {}
+_OWN_SCOPE_TTL = 60.0  # seconds; a secret source can change without ``.env`` changing
+
+
+def _routed_scope(secret_scope) -> Optional[Any]:
+    """The scope Hermes bound, when it belongs to a profile OTHER than the process's own; else None.
+
+    Hermes builds a routed profile's scope from that profile's files alone, so it is the answer. The
+    scope it binds for the process's own (launch) profile on a gateway serving several profiles also
+    carries the launch environment, so that profile's files are read directly instead. A Hermes that
+    cannot say whose scope it is keeps the scope as the answer.
+    """
+    scope = secret_scope.current_secret_scope()
+    if scope is None:
+        return None
+    try:
+        import hermes_constants
+        stamped = secret_scope.current_secret_scope_home()
+        if not stamped:
+            return None
+        if Path(stamped).resolve() == Path(hermes_constants.get_process_hermes_home()).resolve():
+            return None
+    except Exception:
+        pass
+    return scope
+
+
+def _own_scope(secret_scope, home: Path) -> Any:
+    """``home``'s own secrets (``.env``, secret sources, managed values), built by Hermes and kept for a
+    short time, or until its ``.env`` changes, so a tool call does not rebuild it for every read."""
+    import time
+    try:
+        stat = (home / ".env").stat()
+        stamp = (stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        stamp = (-1, -1)
+    now = time.monotonic()
+    cached = _OWN_SCOPES.get(str(home))
+    if cached is not None and cached[0] == stamp and now - cached[1] < _OWN_SCOPE_TTL:
+        return cached[2]
+    scope = secret_scope.build_profile_secret_scope(home)
+    _OWN_SCOPES[str(home)] = (stamp, now, scope)
+    return scope
+
+
 def get_secret(name: str) -> Optional[str]:
     """The active profile's OWN secret, through Hermes: its ``.env``, secret sources and managed values.
 
     Never the process environment. Hermes' ``get_secret`` falls back to ``os.environ`` for the profile a
     process serves as its own, so ``hermes -p echo metabase …`` run from a shell holding someone else's
     ``METABASE_API_KEY`` would act as that account. A profile must never act as another account, so the
-    plugin reads the profile's secret mapping itself: the scope Hermes installed for this turn, or, with
+    plugin reads the profile's secret mapping itself: the scope Hermes installed for a routed profile, or, with
     none installed (a single-profile process such as ``hermes metabase`` in a terminal), a fresh build of
     the profile's own scope.
 
@@ -123,7 +168,7 @@ def get_secret(name: str) -> Optional[str]:
     except Exception:  # not running inside Hermes
         return None
     try:
-        scope = secret_scope.current_secret_scope()
+        scope = _routed_scope(secret_scope)
         if scope is None:
             import hermes_constants
             if secret_scope.is_multiplex_active():
@@ -132,7 +177,7 @@ def get_secret(name: str) -> Optional[str]:
                     return None  # no profile to speak for: never the gateway's default profile
             else:
                 home = hermes_constants.get_hermes_home()
-            scope = secret_scope.build_profile_secret_scope(Path(home))
+            scope = _own_scope(secret_scope, Path(home))
         value = scope.get(name)
     except Exception:  # pragma: no cover - defensive: no secret is better than a wrong one
         logger.debug("metabase: could not read the profile's secrets", exc_info=True)
