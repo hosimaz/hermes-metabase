@@ -106,28 +106,22 @@ Ask the agent: *"How many orders did we get last week, and how does that compare
 
 ---
 
-## Pinning and updating
+## Installing and updating
 
-Let Hermes install the plugin, so it knows where the plugin came from. There are two ways:
+Let Hermes install the plugin, so it knows where the plugin came from. Install it without `--ref`: it then follows this repository, and `update` moves it to the latest version.
 
 ```bash
-# Follow the repository: `update` moves to its newest commit
 hermes plugins install hosimaz/hermes-metabase --enable
 hermes plugins check-updates
 hermes plugins update metabase
-
-# Pin an exact release: nothing moves until you say so
-hermes plugins install hosimaz/hermes-metabase --ref <40-character commit SHA> --enable
-hermes plugins install hosimaz/hermes-metabase --ref <newer SHA> --force      # move the pin
 ```
 
-Restart the gateway after either (`hermes gateway restart`).
+Restart the gateway after installing or updating (`hermes gateway restart`).
 
-- **A pinned install refuses `hermes plugins update`**; move it with `install --force --ref`. Pin on production machines.
-- **Releases are tagged** (`v<version>`, see [CHANGELOG.md](CHANGELOG.md)). `git ls-remote https://github.com/hosimaz/hermes-metabase 'v*'` lists the commit SHA of each tag for `--ref`.
+- **Run the latest version.** Only the latest release is supported; [CHANGELOG.md](CHANGELOG.md) says what each one changed.
+- **Installed earlier with `--ref` or from a pack file?** That install is pinned, and `update` leaves it alone. Reinstall it once without `--ref`, and it follows the repository from then on: `hermes plugins install hosimaz/hermes-metabase --force --enable`.
 - **Per profile:** Hermes installs into the profile it runs for and tracks the version there. Add `-p <profile>` to each command for every profile that should have the plugin.
 - **A folder you copied or symlinked** into `plugins/` loads, but Hermes does not track it and will not install over it: delete the copy or link first, then install. For a git clone you made yourself, `hermes plugins adopt metabase` starts tracking it.
-- **Several plugins at once:** a pack file (`hermes plugins pack install <file or URL>`) pins a set of plugins to exact commits.
 
 ---
 
