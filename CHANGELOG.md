@@ -3,6 +3,12 @@
 Versions follow [SemVer](https://semver.org): a new tool or setting is a minor
 version, a fix is a patch, and a change in what an agent can be given is a major one.
 
+## 2.0.2
+
+- When the agent opens a skill that names one of the plugin's hidden keys, or runs a command that reads
+  one, the result now carries a note saying the key is not there and what to use instead. An older skill
+  is so corrected as it is opened, before the agent tries it. Nothing is blocked or changed otherwise.
+
 ## 2.0.1
 
 - The agent is told, in the tool descriptions and the skills, that `METABASE_API_KEY` and
