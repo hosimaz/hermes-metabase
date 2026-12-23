@@ -36,6 +36,9 @@ logger = logging.getLogger(__name__)
 PLUGIN_ID = "metabase"
 KEY_ENV = "METABASE_API_KEY"
 PASSWORD_ENV = "METABASE_PASSWORD"
+# Other secrets the agent may use without seeing them: ``env:METABASE_SECRET_<NAME>`` in a tool call.
+SECRET_PREFIX = "METABASE_SECRET_"
+ACCESS_LEVELS = ("read", "content", "admin")
 _TRUE = ("1", "true", "yes", "on")
 
 # Mirrors plugin.yaml's config_schema (a test keeps the two identical).
@@ -52,9 +55,25 @@ SETTINGS: Dict[str, Dict[str, Any]] = {
                     "description": "Collections (names or ids, comma-separated; sub-collections included) whose "
                                    "questions and dashboards the agent may read and run. Empty: all its user "
                                    "can see."},
-    "allow_sql": {"type": "bool", "default": True, "label": "Allow SQL",
-                  "description": "Let the agent write and run its own read-only SQL. Off: saved questions "
-                                 "and dashboards only."},
+    "allow_sql": {"type": "bool", "default": True, "label": "Allow own queries",
+                  "description": "Let the agent write and run its own read-only SQL and query-builder queries, and "
+                                 "save them if it may write. Off: existing questions and dashboards only."},
+    "access": {"type": "str", "default": "content", "choices": ["read", "content", "admin"], "label": "Access",
+               "description": "read: look and run only. content: also create, change and trash questions, "
+                              "dashboards and collections. admin: also people, groups, permissions, databases, "
+                              "metadata and settings (needs an admin's key)."},
+    "write_collections": {"type": "str", "default": "", "label": "Writable collections",
+                          "description": "Collections (names or ids, comma-separated; sub-collections included) the "
+                                         "agent may change content in. Empty: the readable collections."},
+    "allow_sharing": {"type": "bool", "default": False, "label": "Allow sharing",
+                      "description": "Let the agent send data out of Metabase: alerts, dashboard subscriptions, public "
+                                     "links and embedding. Needs access content or admin."},
+    "allow_data_changes": {"type": "bool", "default": False, "label": "Allow data changes",
+                           "description": "Let the agent use the Metabase features that write to your databases: "
+                                          "actions, transforms, model persistence. Needs access content or admin."},
+    "allow_delete": {"type": "bool", "default": False, "label": "Allow permanent delete",
+                     "description": "Let the agent delete permanently. Off: it can only move things to the trash. "
+                                    "Needs access content or admin."},
     "max_rows": {"type": "int", "default": 100, "label": "Max rows",
                  "description": "Most rows of a result returned to the agent at once."},
     "max_chars": {"type": "int", "default": 30000, "label": "Max characters",
@@ -68,7 +87,8 @@ SETTINGS: Dict[str, Dict[str, Any]] = {
     "allow_http": {"type": "bool", "default": False, "label": "Allow plain http",
                    "description": "Allow a plain-http URL that is not localhost (trusted private networks only)."},
     "audit_log": {"type": "bool", "default": True, "label": "Audit log",
-                  "description": "Log every query the agent runs in the profile's plugin-data folder."},
+                  "description": "Log every query the agent runs and every change it makes in the profile's "
+                                 "plugin-data folder."},
     "api_key": {"type": "secret", "env": KEY_ENV, "label": "API key",
                 "description": "A Metabase API key for this agent (Admin → Settings → Authentication → API "
                                "keys), in a group with only the access it needs."},
@@ -250,6 +270,23 @@ class Account:
     @property
     def allow_sql(self) -> bool:
         return self.flag("allow_sql")
+
+    @property
+    def write_collections(self) -> List[str]:
+        return _csv(self.get("write_collections"))
+
+    @property
+    def access(self) -> str:
+        """``content`` when not set. A value that is not a level is ``read``: a typo must not open a door."""
+        value = self.get("access").lower() or SETTINGS["access"]["default"]
+        return value if value in ACCESS_LEVELS else "read"
+
+    def may(self, level: str) -> bool:
+        return ACCESS_LEVELS.index(self.access) >= ACCESS_LEVELS.index(level)
+
+    def switch(self, name: str) -> bool:
+        """``allow_sharing``, ``allow_data_changes`` or ``allow_delete``; never on for a read-only agent."""
+        return self.may("content") and self.flag(name)
 
     @property
     def max_rows(self) -> int:

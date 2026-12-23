@@ -10,7 +10,8 @@
 * A query Metabase reports as ``failed`` is an error whatever the HTTP status
   (Metabase 0.58 answers 202, 0.65 answers 400), never an empty result.
 * GETs are retried on rate limits, gateway errors and dropped connections; a
-  POST (a query) only when the server refused it outright (429, 503).
+  query or a change only when the server refused it outright (429, 503). A change
+  that got no clear answer is reported as such (``unclear``), never repeated.
 * The credential never appears in an error message.
 """
 from __future__ import annotations
@@ -26,7 +27,7 @@ import urllib.parse
 import urllib.request
 from typing import Any, Dict, Optional, Tuple
 
-VERSION = "1.1.1"
+VERSION = "2.0.0"
 _MAX_RESPONSE = 64 * 1024 * 1024
 _RETRY_GET = (429, 502, 503, 504)
 _RETRY_POST = (429, 503)
@@ -45,6 +46,11 @@ class MetabaseError(Exception):
         self.status = status
         self.query_error = query_error
         self.sign_in_failed = sign_in_failed
+
+    @property
+    def unclear(self) -> bool:
+        """The server may have done what it was asked although no success came back."""
+        return self.status == 0 or self.status == 200 or self.status >= 500
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -92,6 +98,11 @@ class MetabaseClient:
                 text = text.replace(secret, "***")
         return text
 
+    def hide(self, value: str) -> None:
+        """Keep a secret sent in a request body out of every later error message."""
+        if len(value) >= 4:
+            self._secrets.append(value)
+
     def _cached_session(self) -> str:
         with _SESSIONS_LOCK:
             return _SESSIONS.get(self._session_key, "") if self._session_key else ""
@@ -121,7 +132,9 @@ class MetabaseClient:
 
     # ------------------------------------------------------------------ calls
     def call(self, method: str, path: str, *, query: Optional[Dict[str, Any]] = None, body: Any = None,
-             form: Optional[Dict[str, str]] = None, raw: bool = False) -> Any:
+             form: Optional[Dict[str, str]] = None, raw: bool = False, plain: bool = False) -> Any:
+        """``raw``: the response bytes. ``plain``: not a query; a ``status: failed`` field is data (a failed
+        background task), and a response that is not JSON (one setting's value) comes back as text."""
         q = [(k, v) for k, v in (query or {}).items() if v is not None and v != "" and not isinstance(v, list)]
         q += [(k, item) for k, v in (query or {}).items() if isinstance(v, list) for item in v]
         url_path = path + (("?" + urllib.parse.urlencode(q)) if q else "")
@@ -137,7 +150,7 @@ class MetabaseClient:
         while True:
             try:
                 headers = {**self._auth_headers(), "Content-Type": ctype}
-                data = self._send(method, url_path, payload, headers, raw=raw)
+                data = self._send(method, url_path, payload, headers, raw=raw, plain=plain)
             except MetabaseError as exc:
                 if exc.sign_in_failed:
                     raise
@@ -153,12 +166,12 @@ class MetabaseClient:
                 delay = getattr(exc, "retry_after", None) or min(8.0, 0.5 * 2 ** attempt)
                 (self._sleep or time.sleep)(delay + random.uniform(0, 0.25))
                 continue
-            if not raw and isinstance(data, dict) and data.get("status") == "failed":
+            if not raw and not plain and isinstance(data, dict) and data.get("status") == "failed":
                 raise self._query_failed(f"{method} {path}", data, 202)
             return data
 
     def _send(self, method: str, path: str, payload: Optional[bytes], headers: Dict[str, str],
-              raw: bool = False) -> Any:
+              raw: bool = False, plain: bool = False) -> Any:
         request = urllib.request.Request(self.url + path, data=payload, method=method, headers={
             "Content-Type": "application/json", "Accept": "application/json, text/csv, */*",
             "User-Agent": f"hermes-metabase/{VERSION}", **headers})
@@ -180,6 +193,8 @@ class MetabaseClient:
         try:
             return json.loads(body.decode("utf-8"))
         except ValueError:
+            if plain and not body.lstrip()[:1] == b"<":
+                return body.decode("utf-8", "replace")
             raise MetabaseError(f"{label}: the server did not return JSON (is the url setting right?)", 200) from None
 
     def _query_failed(self, label: str, data: Dict[str, Any], status: int) -> MetabaseError:

@@ -126,7 +126,7 @@ def test_handlers_record_the_session(fake, clean_env):
 def test_setup(fake, clean_env, capsys, monkeypatch, how):
     key = fake.add_user("u", password="pw-123456")
     use("new")
-    answers = iter([fake.url, how] + (["u@example.test"] if how == "password" else []) + ["Shop", "Agent reports"])
+    answers = iter([fake.url, how] + (["u@example.test"] if how == "password" else []) + ["Shop", "Agent reports", ""])
     monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
     monkeypatch.setattr(cli.getpass, "getpass", lambda prompt="": key if how == "key" else "pw-123456")
     saved = {}
@@ -140,6 +140,7 @@ def test_setup(fake, clean_env, capsys, monkeypatch, how):
     assert cli.cmd_setup() == 0
     settings = conftest.hermes().settings["new"]
     assert settings["url"] == fake.url and settings["databases"] == "Shop"
+    assert settings["access"] == "content"
     assert saved == ({"METABASE_API_KEY": key} if how == "key" else {"METABASE_PASSWORD": "pw-123456"})
     assert key not in capsys.readouterr().out
 

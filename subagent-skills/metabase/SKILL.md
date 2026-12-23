@@ -1,6 +1,6 @@
 ---
 name: metabase-data
-description: Look at the team's real data while writing code — database schemas, sample rows, the SQL behind saved Metabase questions — and export query results to files, with `hermes metabase`. Use whenever code depends on what is actually in a database or on a metric the team already defined in Metabase.
+description: Look at the team's real data while writing code — database schemas, sample rows, the SQL behind saved Metabase questions — export query results to files, and build questions and dashboards where allowed, with `hermes metabase`. Use whenever code depends on what is actually in a database or on a metric the team already defined in Metabase.
 license: GPL-3.0-only
 metadata:
   tools: hermes metabase
@@ -11,10 +11,11 @@ metadata:
 
 `hermes metabase` reads the team's Metabase as the agent you work for (the
 Hermes profile whose terminal started you). It finds its account itself: no
-login, no key in your environment; never put one on a command line. It only
-reads. Output is JSON.
+login, no key in your environment; never put one on a command line. Output is
+JSON.
 
-Check what you may use: `hermes metabase status`.
+Check what you may use and do: `hermes metabase status`. For some
+agents that is only reading.
 
 ## Schema and sample rows
 
@@ -50,6 +51,19 @@ The screen shows a capped page (Metabase stops at 2,000 rows). For everything:
 hermes metabase sql --db Shop --file query.sql --out result.csv     # or --format json
 hermes metabase run-question 42 --out q42.csv
 ```
+
+## Every other tool, and changing things
+
+```bash
+hermes metabase tools                             # the tools you have now
+hermes metabase tools save-question               # one tool's arguments
+hermes metabase call run-query --args '{"database": "Shop", "query": {"source-table": 5, "aggregation": [["count"]]}}'
+hermes metabase call save-dashboard --file dashboard.json
+```
+
+A tool that is not listed is not allowed. Change something in Metabase only when
+your task asks for it, look at it first, and say what you changed: other people
+use it. Saving a question does not run it, so run it once afterwards.
 
 ## Rules
 

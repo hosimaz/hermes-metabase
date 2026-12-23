@@ -1,7 +1,7 @@
 name: metabase
 label: Metabase
 kind: standalone
-version: 1.1.1
+version: 2.0.0
 manifest_version: 2
 api_version: 1
 requires_hermes: ">=0.22.5"
@@ -9,11 +9,12 @@ license: GPL-3.0-only
 homepage: https://github.com/hosimaz/hermes-metabase
 tags: [metabase, analytics, sql, bi]
 description: >
-  Metabase for Hermes Agent, read only: each profile gets its own Metabase
-  account, with tools to find saved questions and dashboards, read schemas, and
-  run read-only SQL and saved questions under database and collection
-  allowlists, with bounded results, an audit log, and `hermes metabase` commands
-  for coding sub-agents.
+  Metabase for Hermes Agent: each profile gets its own Metabase account. Find and
+  run saved questions and dashboards, read schemas and run read-only SQL; and,
+  where the profile's settings allow it, create and manage questions, dashboards
+  and collections, alerts and subscriptions, people, permissions, databases and
+  settings. Read only until switched on, with database and collection allowlists,
+  an audit log, and `hermes metabase` commands for coding sub-agents.
 author: Hossein Mazrooei
 provides_tools:
   - metabase_status
@@ -26,6 +27,29 @@ provides_tools:
   - metabase_run_question
   - metabase_get_dashboard
   - metabase_run_dashboard
+  - metabase_list_collections
+  - metabase_run_query
+  - metabase_history
+  - metabase_save_question
+  - metabase_save_dashboard
+  - metabase_save_collection
+  - metabase_trash
+  - metabase_copy
+  - metabase_api_docs
+  - metabase_api
+  - metabase_list_deliveries
+  - metabase_save_alert
+  - metabase_save_subscription
+  - metabase_public_link
+  - metabase_list_people
+  - metabase_save_user
+  - metabase_save_group
+  - metabase_get_permissions
+  - metabase_set_permissions
+  - metabase_save_api_key
+  - metabase_save_database
+  - metabase_save_metadata
+  - metabase_settings
 # Per profile: settings in that profile's config.yaml (plugins.entries.metabase.settings),
 # the credential as METABASE_API_KEY (or username + METABASE_PASSWORD) in that profile's
 # .env. `hermes -p <profile> metabase setup` sets them. Nothing is required at install time.
@@ -34,13 +58,18 @@ config_schema:
   username: {"type": "str", "default": "", "label": "Username", "description": "Email of the Metabase user for this agent, when signing in with a password instead of an API key."}
   databases: {"type": "str", "default": "", "label": "Databases", "description": "Databases (names or ids, comma-separated) the agent may query and see the schema of. Empty: every database its Metabase user can query."}
   collections: {"type": "str", "default": "", "label": "Collections", "description": "Collections (names or ids, comma-separated; sub-collections included) whose questions and dashboards the agent may read and run. Empty: all its user can see."}
-  allow_sql: {"type": "bool", "default": true, "label": "Allow SQL", "description": "Let the agent write and run its own read-only SQL. Off: saved questions and dashboards only."}
+  allow_sql: {"type": "bool", "default": true, "label": "Allow own queries", "description": "Let the agent write and run its own read-only SQL and query-builder queries, and save them if it may write. Off: existing questions and dashboards only."}
+  access: {"type": "str", "default": "content", "choices": ["read", "content", "admin"], "label": "Access", "description": "read: look and run only. content: also create, change and trash questions, dashboards and collections. admin: also people, groups, permissions, databases, metadata and settings (needs an admin's key)."}
+  write_collections: {"type": "str", "default": "", "label": "Writable collections", "description": "Collections (names or ids, comma-separated; sub-collections included) the agent may change content in. Empty: the readable collections."}
+  allow_sharing: {"type": "bool", "default": false, "label": "Allow sharing", "description": "Let the agent send data out of Metabase: alerts, dashboard subscriptions, public links and embedding. Needs access content or admin."}
+  allow_data_changes: {"type": "bool", "default": false, "label": "Allow data changes", "description": "Let the agent use the Metabase features that write to your databases: actions, transforms, model persistence. Needs access content or admin."}
+  allow_delete: {"type": "bool", "default": false, "label": "Allow permanent delete", "description": "Let the agent delete permanently. Off: it can only move things to the trash. Needs access content or admin."}
   max_rows: {"type": "int", "default": 100, "label": "Max rows", "description": "Most rows of a result returned to the agent at once."}
   max_chars: {"type": "int", "default": 30000, "label": "Max characters", "description": "Most characters of a result returned to the agent at once."}
   export_rows: {"type": "int", "default": 100000, "label": "Max export rows", "description": "Most rows `hermes metabase … --out FILE` writes to a file."}
   timeout: {"type": "int", "default": 120, "label": "Timeout (seconds)", "description": "Seconds to wait for a query."}
   ca_file: {"type": "str", "default": "", "label": "CA file", "description": "Absolute path to extra CA certificates (PEM) for a server with a private CA."}
   allow_http: {"type": "bool", "default": false, "label": "Allow plain http", "description": "Allow a plain-http URL that is not localhost (trusted private networks only)."}
-  audit_log: {"type": "bool", "default": true, "label": "Audit log", "description": "Log every query the agent runs in the profile's plugin-data folder."}
+  audit_log: {"type": "bool", "default": true, "label": "Audit log", "description": "Log every query the agent runs and every change it makes in the profile's plugin-data folder."}
   api_key: {"type": "secret", "env": "METABASE_API_KEY", "label": "API key", "description": "A Metabase API key for this agent (Admin → Settings → Authentication → API keys), in a group with only the access it needs."}
   password: {"type": "secret", "env": "METABASE_PASSWORD", "label": "Password", "description": "Password of the username above, if not using an API key."}

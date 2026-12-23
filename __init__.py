@@ -1,15 +1,19 @@
 """Metabase plugin for Hermes Agent: registration.
 
-Gives each Hermes profile its own Metabase account, read only: agent tools to
-find saved questions and dashboards, read schemas, run read-only SQL and saved
-questions, under database and collection allowlists, with bounded results and an
-audit log; and ``hermes metabase …`` for the operator and the agent's coding
-sub-agents.
+Gives each Hermes profile its own Metabase account: agent tools to find and run
+saved questions and dashboards, read schemas and run read-only SQL; and, where a
+profile's settings allow it, to build questions, dashboards and collections, send
+alerts and subscriptions, and administer Metabase. All under database and
+collection allowlists, with bounded results and an audit log; and ``hermes
+metabase …`` for the operator and the agent's coding sub-agents.
 
 Modules (standard library only):
   * ``schemas``   — what the model reads about each tool
   * ``tools``     — the tool handlers
-  * ``ops``       — operations with the plugin's rules (shared by tools and CLI)
+  * ``ops``       — reading, with the plugin's rules (shared by tools and CLI)
+  * ``content``   — creating and changing questions, dashboards, collections
+  * ``admin``     — sharing; people, permissions, databases, settings
+  * ``api``       — the rest of Metabase's API, under a list of what it may reach
   * ``sqlguard``  — the read-only SQL check
   * ``client``    — the HTTP client (API key or session, no redirects)
   * ``account``   — the active profile's settings and credential, through Hermes
@@ -63,7 +67,8 @@ def register(ctx: Any) -> None:
             logger.warning("metabase: could not register %s", name, exc_info=True)
     if SKILL_PATH.exists():
         ctx.register_skill("metabase", SKILL_PATH,
-                           description="Answer data questions from the team's Metabase with real numbers.")
+                           description="Answer data questions from the team's Metabase with real numbers, and build and "
+                                       "manage its questions, dashboards and settings.")
     ctx.register_cli_command(
         name="metabase", help="This profile's Metabase account: setup, status, and data commands for sub-agents",
         setup_fn=cli.build_parser, handler_fn=cli.handle,

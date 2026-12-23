@@ -1,7 +1,32 @@
 # Changelog
 
 Versions follow [SemVer](https://semver.org): a new tool or setting is a minor
-version, a fix is a patch.
+version, a fix is a patch, and a change in what an agent can be given is a major one.
+
+## 2.0.0
+
+The agent can now work in Metabase, not only read it.
+
+**Upgrade note:** after the update an agent can create, change and trash questions, dashboards and collections,
+as far as its Metabase account may ("Curate" on the collection). No setting is needed. To keep an agent
+read-only, set this before updating, or right after:
+`hermes -p <profile> config set plugins.entries.metabase.settings.access read`. Administration (`access: admin`),
+sharing, permanent deletes and changes to your databases stay off until you turn them on.
+
+- New setting `access`: `read`, `content` (the default: questions, dashboards, collections) or `admin` (also people, groups,
+  permissions, API keys, databases, metadata, settings). New setting `write_collections`.
+- New switches, off by default: `allow_sharing` (alerts, subscriptions, public links, embedding),
+  `allow_data_changes` (actions, transforms, model persistence) and `allow_delete` (deleting for good).
+- 23 new tools, 33 in all; an agent only sees those its settings allow. `metabase_api` and `metabase_api_docs`
+  reach the rest of Metabase's API under a list of allowed areas.
+- `allow_sql` now covers query-builder queries of the agent's own too, and saving either kind.
+- SQL nested anywhere inside a query-builder query is checked like other SQL, also when running a saved question.
+- `hermes metabase tools` and `hermes metabase call <tool>` give the terminal every tool the agent has.
+- Schemas now carry table and column ids; dashboards show tabs, positions and what each filter is connected to.
+- Secrets never reach the conversation: masked in answers, new keys and reset links written to a private file, and
+  database passwords named as `env:METABASE_SECRET_<NAME>`.
+- The audit log also records every change.
+- Tested against Metabase 0.58, 0.65 and 0.66 (open source edition).
 
 ## 1.1.1
 

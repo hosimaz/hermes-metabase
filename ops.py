@@ -6,14 +6,17 @@
   ``collections`` which saved questions and dashboards it may read and run
   (sub-collections included). A saved question is also refused when it queries a
   database outside ``databases``.
-* **Read only.** Every SQL the agent sends, and the SQL of every saved native
-  question it runs, must pass ``sqlguard.check`` (Metabase itself runs writes).
-  ``allow_sql`` turns ad-hoc SQL off entirely.
+* **Read-only queries.** Every SQL the agent sends or saves, and the SQL of every
+  saved native question it runs, must pass ``sqlguard.check`` (Metabase itself
+  runs writes). ``allow_sql`` turns the agent's own queries off entirely.
 * **Hidden stays hidden.** Tables and columns a Metabase admin marked hidden,
   technical or sensitive are left out of schemas.
 * **Bounded.** Results are cut to ``max_rows`` rows and ``max_chars``
   characters, with the true row count; Metabase itself stops at 2,000 rows.
-* **Audit.** Every query, question and dashboard run and every export is logged
+* **Changes are opted into.** This module only reads. ``content``, ``admin`` and
+  ``api`` build on it; each change asks ``need`` for the access level or switch it
+  takes, and goes through ``_change``.
+* **Audit.** Every query, change, question and dashboard run and every export is logged
   (JSON lines, in the profile's plugin-data folder) with the profile and session.
 """
 from __future__ import annotations
@@ -24,8 +27,9 @@ import datetime as _dt
 import io
 import json
 import os
+import re
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from . import env_scrub, sqlguard
 from .account import KEY_ENV, PASSWORD_ENV, Account, ConfigError, profile_name
@@ -37,6 +41,13 @@ _HIDDEN_FIELDS = ("sensitive", "retired")
 _CELL_CHARS = 500
 _DASHBOARD_CARDS = 10
 _LIST_CAP = 200
+_NEVER_BROWSED = ("instance-analytics",)
+_REF_RE = re.compile(r"\{\{\s*(#\d+|snippet:)\s*([^}]*)\}\}", re.IGNORECASE)
+_SWITCH_HELP = {
+    "allow_sharing": "sending data out of Metabase (alerts, subscriptions, public links, embedding)",
+    "allow_data_changes": "Metabase features that write to the databases (actions, transforms, model persistence)",
+    "allow_delete": "deleting permanently (moving things to the trash is possible)",
+}
 
 
 class PolicyError(Exception):
@@ -89,6 +100,40 @@ def native_sql(card: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+def walk(node: Any) -> Iterable[Any]:
+    """Every dict and list inside a JSON value, itself included."""
+    stack = [node]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            yield item
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            yield item
+            stack.extend(item)
+
+
+def native_parts(query: Any) -> List[Any]:
+    """Every piece of native SQL anywhere in a query: legacy or stage-based, nested or joined."""
+    out: List[Any] = []
+    for node in walk(query):
+        if isinstance(node, dict) and node.get("native") is not None:
+            native = node["native"]
+            out.append(native.get("query") if isinstance(native, dict) else native)
+    return out
+
+
+def _all_tags(query: Any) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    for node in walk(query):
+        tags = node.get("template-tags") if isinstance(node, dict) else None
+        if isinstance(tags, dict):
+            out += [dict(v, name=v.get("name") or k) for k, v in tags.items() if isinstance(v, dict)]
+        elif isinstance(tags, list):
+            out += [v for v in tags if isinstance(v, dict)]
+    return out
+
+
 def _template_tags(card: Dict[str, Any]) -> List[Dict[str, Any]]:
     dq = card.get("dataset_query") or {}
     tags = (dq.get("native") or {}).get("template-tags")
@@ -138,6 +183,28 @@ class Metabase:
         self._dbs: Optional[List[Dict[str, Any]]] = None
         self._collections: Optional[Dict[int, Dict[str, Any]]] = None
 
+    # ------------------------------------------------------------------ access
+    def need(self, level: str) -> None:
+        if not self.acct.may(level):
+            raise PolicyError(f"this agent's access to Metabase is {self.acct.access!r}; this needs {level!r} (the "
+                              "access setting, which a person sets)")
+
+    def need_switch(self, name: str) -> None:
+        self.need("content")
+        if not self.acct.switch(name):
+            raise PolicyError(f"{_SWITCH_HELP[name]} is turned off for this agent (the {name} setting, which a "
+                              "person sets)")
+
+    def _change(self, action: str, detail: Dict[str, Any], run: Callable[[], Any]) -> Any:
+        """Make one change and log it. An unclear answer is an error that says so."""
+        try:
+            return self._audited(action, detail, run)
+        except MetabaseError as exc:
+            if exc.unclear and not exc.sign_in_failed:
+                raise MetabaseError(f"{exc}. The change may have been made all the same: look before trying again",
+                                    exc.status) from None
+            raise
+
     # ------------------------------------------------------------------ scope: databases
     def databases(self) -> List[Dict[str, Any]]:
         """Every database this Metabase user can see (cached for this call)."""
@@ -180,8 +247,8 @@ class Metabase:
             self._collections = {c["id"]: c for c in items or [] if isinstance(c.get("id"), int)}
         return self._collections
 
-    def _allowed_collection_ids(self) -> Optional[set]:
-        wanted = _lower(self.acct.collections)
+    def _allowed_collection_ids(self, names: Optional[List[str]] = None) -> Optional[set]:
+        wanted = _lower(self.acct.collections if names is None else names)
         if not wanted:
             return None
         return {cid for cid, c in self._all_collections().items()
@@ -195,15 +262,52 @@ class Metabase:
         ids = [int(p) for p in str(location).strip("/").split("/") if p.isdigit()]
         return ids + [int(collection_id)]
 
-    def _collection_allowed(self, collection_id: Any, location: Optional[str] = None) -> bool:
-        allowed = self._allowed_collection_ids()
+    def _collection_allowed(self, collection_id: Any, location: Optional[str] = None,
+                            names: Optional[List[str]] = None) -> bool:
+        allowed = self._allowed_collection_ids(names)
         if allowed is None:
             return True
         return bool(set(self._collection_path(collection_id, location)) & allowed)
 
+    def _collection_writable(self, collection_id: Any, location: Optional[str] = None) -> bool:
+        return self._collection_allowed(collection_id, location) and (
+            not self.acct.write_collections
+            or self._collection_allowed(collection_id, location, self.acct.write_collections))
+
     def _item_allowed(self, item: Dict[str, Any]) -> bool:
-        coll = item.get("collection") or {}
-        return self._collection_allowed(item.get("collection_id", coll.get("id")), coll.get("location"))
+        return self._collection_allowed(*home_of(item))
+
+    def _collection_name(self, collection_id: Any) -> str:
+        if collection_id in (None, "root"):
+            return "root"
+        return str((self._all_collections().get(collection_id) or {}).get("name") or collection_id)
+
+    def collection(self, ref: Any) -> Optional[int]:
+        """The id of a collection given by id, name or path ("Sales/Reports"); None is the root collection."""
+        text = str(ref if ref is not None else "").strip()
+        if not text:
+            raise PolicyError("collection is required")
+        if text.lower() in ("root", "our analytics"):
+            found: Optional[int] = None
+        else:
+            everything = self._all_collections()
+            if text.isdigit():
+                hits = [int(text)] if int(text) in everything else []
+            else:
+                parts = [p.strip().lower() for p in text.split("/")]
+                hits = [cid for cid, c in everything.items() if str(c.get("name", "")).lower() == text.lower()]
+                if not hits and len(parts) > 1:
+                    hits = [cid for cid in everything
+                            if [self._collection_name(i).lower() for i in self._collection_path(cid)][-len(parts):]
+                            == parts]
+            if not hits:
+                raise PolicyError(f"no collection {text!r} visible to this Metabase user")
+            if len(hits) > 1:
+                raise PolicyError(f"{len(hits)} collections are called {text!r}: use an id ({', '.join(map(str, hits))})")
+            found = hits[0]
+        if not self._collection_allowed(found):
+            raise PolicyError(f"collection {text!r} is not one this agent may use ({self._scope_note()})")
+        return found
 
     def _scope_note(self) -> str:
         return "collections: " + ", ".join(self.acct.collections)
@@ -250,7 +354,7 @@ class Metabase:
             for f in t.get("fields") or []:
                 if f.get("visibility_type") in _HIDDEN_FIELDS or not f.get("active", True):
                     continue
-                col: Dict[str, Any] = {"name": f.get("name"), "type": _type(f.get("base_type"))}
+                col: Dict[str, Any] = {"id": f.get("id"), "name": f.get("name"), "type": _type(f.get("base_type"))}
                 if f.get("semantic_type"):
                     col["semantic"] = _type(f.get("semantic_type"))
                 target = f.get("target") or {}
@@ -259,14 +363,14 @@ class Metabase:
                 if f.get("description"):
                     col["description"] = str(f["description"])[:200]
                 columns.append(col)
-            entry: Dict[str, Any] = {"table": t.get("name"), "schema": t.get("schema"), "columns": columns}
+            entry: Dict[str, Any] = {"id": t.get("id"), "table": t.get("name"), "schema": t.get("schema"), "columns": columns}
             if t.get("description"):
                 entry["description"] = str(t["description"])[:300]
             tables.append(entry)
         out: Dict[str, Any] = {"database": db.get("name"), "database_id": db.get("id"), "engine": db.get("engine"),
                                "tables": tables}
         if len(json.dumps(out, default=str)) > self.acct.max_chars:
-            out["tables"] = [{"table": t["table"], "schema": t["schema"], "columns": len(t["columns"])}
+            out["tables"] = [{"id": t["id"], "table": t["table"], "schema": t["schema"], "columns": len(t["columns"])}
                              for t in tables]
             out["note"] = "too large to show every column: ask for one table (table=…) to see its columns"
         return out
@@ -295,6 +399,53 @@ class Metabase:
             if len(out) >= 50:
                 break
         return out
+
+    def list_collections(self) -> List[Dict[str, Any]]:
+        out = []
+        for cid, c in self._all_collections().items():
+            if c.get("archived") or c.get("type") in _NEVER_BROWSED or not self._collection_allowed(cid):
+                continue
+            out.append({"id": cid, "path": "/".join(self._collection_name(i) for i in self._collection_path(cid)),
+                        "description": str(c.get("description") or "")[:200] or None,
+                        "can_write": bool(c.get("can_write", True)) and self.acct.may("content")
+                        and self._collection_writable(cid)})
+        return sorted(out, key=lambda c: c["path"].lower())
+
+    def browse_collection(self, ref: Any) -> Dict[str, Any]:
+        """What is in one collection (not in its sub-collections), or in the trash."""
+        trash = str(ref).strip().lower() == "trash"
+        if trash:
+            cid: Any = (self.client.call("GET", "/api/collection/trash") or {}).get("id")
+        else:
+            cid = self.collection(ref)
+        data = self.client.call("GET", f"/api/collection/{'root' if cid is None else cid}/items")
+        items = data.get("data") if isinstance(data, dict) else data
+        out = []
+        for item in items or []:
+            if item.get("model") in ("card", "dataset", "metric") and not self._db_id_allowed(item.get("database_id")):
+                continue
+            if item.get("model") == "collection" and not self._collection_allowed(item.get("id"), item.get("location")):
+                continue
+            if trash and item.get("model") != "collection" and self.acct.collections and not self._trashed_here(item):
+                continue
+            out.append({"type": {"card": "question", "dataset": "model"}.get(item.get("model"), item.get("model")),
+                        "id": item.get("id"), "name": item.get("name"),
+                        "description": str(item.get("description") or "")[:200] or None})
+        result: Dict[str, Any] = {"collection": "trash" if trash else self._collection_name(cid),
+                                  "items": out[:_LIST_CAP], "count": len(out)}
+        if len(out) > _LIST_CAP:
+            result["truncated"] = f"only the first {_LIST_CAP} are shown; use metabase_search"
+        return result
+
+    def _trashed_here(self, item: Dict[str, Any]) -> bool:
+        """Whether something in the trash came from a collection this agent may use: only the item itself says."""
+        kind = {"card": "card", "dataset": "card", "metric": "card", "dashboard": "dashboard"}.get(item.get("model"))
+        if kind is None:
+            return False
+        try:
+            return self._item_allowed(self.client.call("GET", f"/api/{kind}/{item['id']}") or {})
+        except MetabaseError:
+            return False
 
     def list_questions(self, name: str = "", collection: str = "") -> Dict[str, Any]:
         cards = self.client.call("GET", "/api/card", query={"f": "all"}) or []
@@ -347,18 +498,29 @@ class Metabase:
     def get_dashboard(self, dashboard_id: Any) -> Dict[str, Any]:
         dash = self.dashboard(dashboard_id)
         tabs = {t.get("id"): t.get("name") for t in dash.get("tabs") or []}
-        cards = []
+        filters = {p.get("id"): p.get("slug") for p in dash.get("parameters") or []}
+        cards, other = [], []
         for dc in dash.get("dashcards") or dash.get("ordered_cards") or []:
             card = dc.get("card") or {}
-            if not dc.get("card_id"):
-                continue  # text and heading cards
-            cards.append({"dashcard_id": dc.get("id"), "question_id": dc.get("card_id"), "name": card.get("name"),
-                          "display": card.get("display"), "tab": tabs.get(dc.get("dashboard_tab_id"))})
+            place = {"tab": tabs.get(dc.get("dashboard_tab_id")), "row": dc.get("row"), "col": dc.get("col"),
+                     "width": dc.get("size_x"), "height": dc.get("size_y")}
+            settings = dc.get("visualization_settings") or {}
+            if not dc.get("card_id"):  # text, heading, link… cards
+                kind = (settings.get("virtual_card") or {}).get("display") or ("action" if dc.get("action_id") else "?")
+                other.append({"dashcard_id": dc.get("id"), "kind": kind,
+                              "text": str(settings.get("text") or "")[:300] or None, **place})
+                continue
+            wired = {str(filters.get(m.get("parameter_id"))): _target_name(m.get("target"))
+                     for m in dc.get("parameter_mappings") or [] if m.get("parameter_id") in filters}
+            cards.append({"dashcard_id": dc.get("id"), "question_id": dc.get("card_id"),
+                          "name": settings.get("card.title") or card.get("name"),
+                          "display": card.get("display"), **place, **({"filters": wired} if wired else {})})
         return {"id": dash.get("id"), "name": dash.get("name"), "description": dash.get("description"),
                 "collection": (dash.get("collection") or {}).get("name") or "root",
                 "parameters": [{"name": p.get("slug"), "label": p.get("name"), "type": p.get("type"),
                                 "default": p.get("default")} for p in dash.get("parameters") or []],
-                "cards": cards, "url": f"{self.acct.url}/dashboard/{dash.get('id')}"}
+                "tabs": [t for t in tabs.values()], "cards": cards, "other_cards": other,
+                "url": f"{self.acct.url}/dashboard/{dash.get('id')}"}
 
     # ------------------------------------------------------------------ queries
     def _guard(self, sql: str, what: str, *, saved: bool = False) -> str:
@@ -397,30 +559,84 @@ class Metabase:
     def _check_card_sql(self, card: Dict[str, Any], depth: int = 0) -> None:
         """A saved question may run only if its SQL reads, and so does everything it pulls in: other saved
         questions (``{{#123}}`` tags, or a query-builder question built on one) and SQL snippets."""
-        label = f"question {card.get('id')} ({card.get('name')!r})"
+        self._check_reads(card.get("dataset_query"), f"question {card.get('id')} ({card.get('name')!r})",
+                          "is not a reading query, so it is not run", depth)
+
+    def _check_reads(self, query: Any, label: str, refused: str, depth: int = 0) -> None:
         if depth > 5:
             raise PolicyError(f"{label} refers to saved questions too many levels deep to check")
-        sql = native_sql(card)
-        if sql is not None:
-            self._guard(sql, f"{label} is not a reading query, so it is not run", saved=True)
-        for tag in _template_tags(card):
+        cards: List[Any] = []
+        snippets: Dict[str, Any] = {}
+        for sql in native_parts(query):
+            self._guard(sql, f"{label} {refused}", saved=True)
+            for what, rest in _REF_RE.findall(str(sql)):  # a reference counts with or without its template tag
+                if what.startswith("#"):
+                    cards.append(what[1:])
+                else:
+                    snippets.setdefault(rest.strip().lower(), None)
+        for tag in _all_tags(query):
             if tag.get("type") == "card" and tag.get("card-id") is not None:
-                try:
-                    self._check_card_sql(self.card(tag["card-id"]), depth + 1)
-                except PolicyError as exc:
-                    raise PolicyError(f"{label} uses another saved question that is not allowed: {exc}") from None
-            elif tag.get("type") == "snippet" and tag.get("snippet-id") is not None:
-                snippet = self.client.call("GET", f"/api/native-query-snippet/{_int_id(tag['snippet-id'], 'snippet')}")
-                try:
-                    sqlguard.check_fragment(str((snippet or {}).get("content") or ""))
-                except sqlguard.UnsafeSQL as exc:
-                    raise PolicyError(f"{label} uses the SQL snippet {tag.get('snippet-name') or tag.get('name')!r}, "
-                                      f"which is not read-only: {exc}") from None
-        for ref in _source_cards(card.get("dataset_query")):
+                cards.append(tag["card-id"])
+            elif tag.get("type") == "snippet":
+                name = str(tag.get("snippet-name") or tag.get("name") or "")
+                snippets[re.sub(r"^snippet:\s*", "", name, flags=re.IGNORECASE).strip().lower()] = tag.get("snippet-id")
+        for ref in sorted({str(c) for c in cards}):
+            try:
+                self._check_card_sql(self.card(ref), depth + 1)
+            except PolicyError as exc:
+                raise PolicyError(f"{label} uses another saved question that is not allowed: {exc}") from None
+        for name, snippet_id in snippets.items():
+            self._check_snippet(label, name, snippet_id)
+        for ref in _source_cards(query):
             try:
                 self._check_card_sql(self.card(ref), depth + 1)
             except PolicyError as exc:
                 raise PolicyError(f"{label} is built on another saved question that is not allowed: {exc}") from None
+
+    def _check_snippet(self, label: str, name: str, snippet_id: Any) -> None:
+        if snippet_id is None:
+            found = [s for s in self.client.call("GET", "/api/native-query-snippet") or []
+                     if str(s.get("name", "")).strip().lower() == name]
+            if not found:
+                raise PolicyError(f"{label} uses the SQL snippet {name!r}, which this Metabase user cannot see")
+            snippet = found[0]
+        else:
+            snippet = self.client.call("GET", f"/api/native-query-snippet/{_int_id(snippet_id, 'snippet')}") or {}
+        try:
+            sqlguard.check_fragment(str(snippet.get("content") or ""))
+        except sqlguard.UnsafeSQL as exc:
+            raise PolicyError(f"{label} uses the SQL snippet {name!r}, which is not read-only: {exc}") from None
+        if _REF_RE.search(str(snippet.get("content") or "")):
+            raise PolicyError(f"{label} uses the SQL snippet {name!r}, which pulls in other content and cannot be "
+                              "checked")
+
+    # ------------------------------------------------------------------ the agent's own query-builder queries
+    def own_query(self, query: Any, database: Any = None, what: str = "the query") -> Dict[str, Any]:
+        """A query the agent wrote, complete and checked: its database, its SQL and all it is built on."""
+        if not self.acct.allow_sql:
+            raise PolicyError("queries of your own are turned off for this agent (the allow_sql setting); use "
+                              "existing questions")
+        if not isinstance(query, dict) or not query:
+            raise PolicyError("query must be a query object, e.g. {\"source-table\": 12, \"aggregation\": [[\"count\"]]}")
+        if "stages" in query:
+            query = {"lib/type": "mbql/query", **query}
+        elif query.get("type") not in ("query", "native"):
+            query = {"type": "query", "query": {k: v for k, v in query.items() if k != "database"},
+                     **({"database": query["database"]} if query.get("database") else {})}
+        virtual = query.get("database") in (None, -1337)
+        if virtual and not database:
+            sources = _source_cards(query)
+            if sources:
+                database = self.card(sources[0]).get("database_id")
+        query = dict(query, database=self.database(database if virtual or database else query["database"])["id"])
+        self._check_reads(query, what, "is not a reading query, so it is refused")
+        return query
+
+    def run_query(self, query: Any, database: Any = None, max_rows: Optional[int] = None) -> Dict[str, Any]:
+        body = self.own_query(query, database)
+        data = self._audited("query", {"database_id": body["database"], "query": json.dumps(query)[:2000]},
+                             lambda: self.client.call("POST", "/api/dataset", body=body))
+        return self._result(data, max_rows)
 
     def run_question(self, card_id: Any, parameters: Optional[Dict[str, Any]] = None,
                      max_rows: Optional[int] = None) -> Dict[str, Any]:
@@ -558,8 +774,15 @@ class Metabase:
         me = self.client.call("GET", "/api/user/current") or {}
         out["user"] = me.get("common_name") if self.client.uses_api_key else me.get("email")
         if me.get("is_superuser"):
-            warnings.append("this Metabase user is an admin: it can see every database and collection and change "
-                            "settings. Use an API key in a group (or a user) with only what the agent needs.")
+            warnings.append(
+                "this Metabase user is an admin: Metabase itself refuses it nothing, so only this plugin's settings "
+                "limit the agent." + ("" if acct.access == "admin" else " Use an API key in a group (or a user) with "
+                                      "only what the agent needs."))
+        elif acct.access == "admin":
+            warnings.append("access is admin, but this Metabase user is not an admin: most admin tools will be refused")
+        if acct.get("access") and acct.get("access").lower() != acct.access:
+            warnings.append(f"the access setting {acct.values.get('access')!r} is not read, content or admin: "
+                            "treated as read")
         visible = self.databases()
         allowed = [d for d in visible if self._db_allowed(d)]
         out["databases"] = [{"name": d.get("name"), "can_run_sql": d.get("native_permissions") == "write"}
@@ -576,7 +799,18 @@ class Metabase:
             unknown = sorted(_lower(acct.collections) - names)
             if unknown:
                 warnings.append(f"collection(s) {', '.join(unknown)} are not visible to this Metabase user")
+        if acct.write_collections:
+            seen = self._all_collections()
+            unknown = sorted(_lower(acct.write_collections) - {str(i) for i in seen}
+                             - {str(c.get("name", "")).lower() for c in seen.values()})
+            if unknown:
+                warnings.append(f"writable collection(s) {', '.join(unknown)} are not visible to this Metabase user")
         out["collections"] = acct.collections or "all its user can see"
+        out["access"] = acct.access
+        if acct.may("content"):
+            out["writable_collections"] = acct.write_collections or out["collections"]
+            for name in ("allow_sharing", "allow_data_changes", "allow_delete"):
+                out[name] = acct.switch(name)
         out["own_sql"] = acct.allow_sql
         if not self.client.uses_api_key:
             warnings.append("signing in with a password opens a new Metabase session for each Hermes process; "
@@ -618,24 +852,37 @@ class Metabase:
             pass  # auditing must never break the query it records
 
 
+def home_of(item: Dict[str, Any]) -> Tuple[Any, Optional[str]]:
+    """The collection a question or dashboard belongs to (id, location). In the trash, ``collection_id`` is the
+    trash, while ``collection`` is still where it came from and goes back to."""
+    coll = item.get("collection") or {}
+    if item.get("archived"):
+        return coll.get("id"), coll.get("location")
+    return item.get("collection_id", coll.get("id")), coll.get("location")
+
+
 def _source_cards(query: Any) -> List[int]:
     """Saved questions a query-builder query is built on or joins (``card__123``, ``source-card``)."""
     found: List[int] = []
-
-    def walk(node: Any) -> None:
+    for node in walk(query):
         if isinstance(node, dict):
-            for key, value in node.items():
-                if key in ("source-card", "source_card") and isinstance(value, int):
-                    found.append(value)
-                walk(value)
-        elif isinstance(node, list):
-            for item in node:
-                walk(item)
-        elif isinstance(node, str) and node.startswith("card__") and node[6:].isdigit():
-            found.append(int(node[6:]))
-
-    walk(query)
+            found += [v for k, v in node.items() if k in ("source-card", "source_card") and isinstance(v, int)]
+        elif node[:1] == ["metric"]:  # a saved metric used in an aggregation: ["metric", {…}, 12]
+            found += [v for v in node[1:] if isinstance(v, int) and not isinstance(v, bool)]
+        values = node.values() if isinstance(node, dict) else node
+        found += [int(v[6:]) for v in values if isinstance(v, str) and v.startswith("card__") and v[6:].isdigit()]
     return sorted(set(found))
+
+
+def _target_name(target: Any) -> str:
+    """What a dashboard filter is connected to on a card, in short: a SQL variable or a field id."""
+    try:
+        ref = target[1]
+        if ref[0] == "template-tag":
+            return str(ref[1])
+        return "field " + str(next((v for v in ref[1:] if isinstance(v, (int, str))), "?"))
+    except (TypeError, IndexError, KeyError):
+        return "?"
 
 
 def _cell(value: Any) -> Any:
@@ -655,5 +902,5 @@ def _names(dbs: List[Dict[str, Any]]) -> str:
     return "databases: " + (", ".join(f"{d.get('name')} (id {d.get('id')})" for d in dbs) or "none")
 
 
-__all__ = ["Metabase", "PolicyError", "ConfigError", "MetabaseError", "requester", "native_sql", "card_parameters",
+__all__ = ["Metabase", "walk", "native_parts", "PolicyError", "ConfigError", "MetabaseError", "requester", "native_sql", "card_parameters",
            "KEY_ENV", "PASSWORD_ENV"]

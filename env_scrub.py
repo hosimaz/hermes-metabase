@@ -30,7 +30,10 @@ from typing import Optional
 
 logger = logging.getLogger(__name__)
 
-SECRET_ENV_KEYS = frozenset({"METABASE_API_KEY", "METABASE_PASSWORD"})
+# METABASE_SECRET_*: passwords the agent may use by name (``env:METABASE_SECRET_…``) but not see. Their
+# names are the operator's choice, so the ones in the environment at load time are taken.
+SECRET_ENV_KEYS = frozenset({"METABASE_API_KEY", "METABASE_PASSWORD"}
+                            | {name for name in os.environ if name.startswith("METABASE_SECRET_")})
 _MODULES = ("tools.environments.local_env_policy", "tools.environments.local")
 _SETS = ("_HERMES_PROVIDER_ENV_BLOCKLIST", "_ALWAYS_STRIP_KEYS", "_ALWAYS_STRIP_FOLDED")
 _HOST_PROCESS_ENV = "HERMES_PLUGIN_HOST_PROCESS"

@@ -2,7 +2,8 @@
 
 For the operator (``setup``, ``status``) and for the agent's terminal and the
 coding sub-agents it starts (Claude Code, Codex, …), which need real schemas and
-sample rows while they write code. It runs inside Hermes, so the account is the
+sample rows while they write code. ``call`` runs any of the agent's tools with its
+arguments as JSON, so what the agent may build or manage, it may from here too. It runs inside Hermes, so the account is the
 one of the profile it runs under (``hermes -p <profile> metabase …``, or the
 profile whose terminal runs it), read the same way the tools read it. The
 credential never appears on a command line, in output or in errors. ``--out``
@@ -21,10 +22,12 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from . import account
+from . import account, tools
+from .api import Metabase
 from .client import VERSION, MetabaseError
-from .ops import Metabase, PolicyError
+from .ops import PolicyError
 
+_EXIT_BY_KIND = {"not_allowed": 4, "not_configured": 5, "query_failed": 6}
 EXIT_ERROR, EXIT_USAGE, EXIT_POLICY, EXIT_CONFIG, EXIT_QUERY = 1, 2, 4, 5, 6
 PLUGIN_DIR = Path(__file__).resolve().parent
 SUBAGENT_SKILL_DIR = PLUGIN_DIR / "subagent-skills" / "metabase"
@@ -60,7 +63,7 @@ def _sql(a: argparse.Namespace) -> str:
 def build_parser(p: Optional[argparse.ArgumentParser] = None) -> argparse.ArgumentParser:
     """The ``hermes metabase`` command tree (on ``p``, or a standalone parser for tests)."""
     p = p or argparse.ArgumentParser(prog="hermes metabase")
-    p.description = ("Metabase for this Hermes profile (read only). Use `hermes -p <profile> metabase …` for another "
+    p.description = ("Metabase for this Hermes profile. Use `hermes -p <profile> metabase …` for another "
                      "profile.")
     p.epilog = "Exit codes: 0 ok, 1 error, 2 usage, 4 not allowed, 5 not configured, 6 the query failed."
     sub = p.add_subparsers(dest="metabase_command")
@@ -108,6 +111,14 @@ def build_parser(p: Optional[argparse.ArgumentParser] = None) -> argparse.Argume
     s.add_argument("id")
     s.add_argument("--param", action="append", metavar="FILTER=VALUE")
     s.add_argument("--question", action="append", type=int, help="only these question ids")
+
+    s = sub.add_parser("tools", help="the tools this agent has now, for `call`")
+    s.add_argument("name", nargs="?", default="", help="show one tool's arguments")
+    s = sub.add_parser("call", help="run one of the agent's tools, e.g. `call save-dashboard --file dash.json`")
+    s.add_argument("tool", help="a name from `hermes metabase tools`")
+    g = s.add_mutually_exclusive_group()
+    g.add_argument("--args", dest="tool_args", help="the arguments, a JSON object")
+    g.add_argument("--file", help="a file with the arguments as JSON ('-' = stdin)")
     return p
 
 
@@ -121,6 +132,8 @@ def run_args(args: argparse.Namespace) -> int:
     if cmd == "install-subagent-skill":
         dests = [Path(d) for d in (args.dest or [str(Path.home() / ".claude" / "skills")])]
         return cmd_install_subagent_skill(dests, force=args.force)
+    if cmd in ("tools", "call"):
+        return cmd_tools(args.name) if cmd == "tools" else cmd_call(args.tool, args.tool_args, args.file)
     try:
         m = Metabase(account.require(), via="cli")
         return _dispatch(m, cmd, args)
@@ -192,6 +205,58 @@ def _dispatch(m: Metabase, cmd: str, a: argparse.Namespace) -> int:
 
 
 # --------------------------------------------------------------------------- #
+# the agent's tools from a shell
+# --------------------------------------------------------------------------- #
+def _tool(name: str):
+    wanted = "metabase_" + name.strip().lower().replace("-", "_").replace("metabase_", "", 1)
+    return next((t for t in tools.TOOLS if t[0] == wanted), None)
+
+
+def cmd_tools(name: str = "") -> int:
+    from .schemas import SCHEMAS
+    if name:
+        tool = _tool(name)
+        if tool is None:
+            print(f"hermes metabase: there is no tool {name!r}", file=sys.stderr)
+            return EXIT_USAGE
+        _emit({"tool": tool[0], "available": tool[2](), "about": SCHEMAS[tool[0]]["description"],
+               "arguments": SCHEMAS[tool[0]]["parameters"]})
+        return 0
+    if account.resolve() is None:
+        print(f"hermes metabase: {account.not_configured_message()}", file=sys.stderr)
+        return EXIT_CONFIG
+    _emit([{"tool": t[0][len("metabase_"):].replace("_", "-"), "about": SCHEMAS[t[0]]["description"].split(". ")[0]}
+           for t in tools.TOOLS if t[2]()])
+    return 0
+
+
+def cmd_call(name: str, args: Optional[str], file: Optional[str]) -> int:
+    tool = _tool(name)
+    if tool is None:
+        print(f"hermes metabase: there is no tool {name!r} (see `hermes metabase tools`)", file=sys.stderr)
+        return EXIT_USAGE
+    try:
+        if file:
+            args = sys.stdin.read() if file == "-" else Path(file).expanduser().read_text(encoding="utf-8")
+        given = json.loads(args or "{}")
+        if not isinstance(given, dict):
+            raise ValueError("a JSON object is needed")
+    except (ValueError, OSError) as exc:
+        print(f"hermes metabase: the arguments could not be read: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    token = tools.VIA.set("cli")
+    try:
+        out = json.loads(tool[1](given))
+    finally:
+        tools.VIA.reset(token)
+    if isinstance(out, dict) and set(out) == {"error", "kind"}:
+        print(f"hermes metabase: {out['error']}", file=sys.stderr)
+        return _EXIT_BY_KIND.get(out["kind"], EXIT_ERROR)
+    _emit(out)
+    return 0
+
+
+# --------------------------------------------------------------------------- #
 # setup
 # --------------------------------------------------------------------------- #
 def _save_secret(name: str, value: str) -> bool:
@@ -208,6 +273,24 @@ def _save_secret(name: str, value: str) -> bool:
         return False
 
 
+def _ask_access() -> Optional[str]:
+    current = _current_access()
+    print("\nWhat may this agent do in Metabase?")
+    print("  read     look and run only")
+    print("  content  also create, change and trash questions, dashboards and collections")
+    print("  admin    also people, groups, permissions, databases, metadata and settings")
+    level = input(f"Access [read/content/admin] ({current}): ").strip().lower() or current
+    if level not in account.ACCESS_LEVELS:
+        print("Access must be read, content or admin.", file=sys.stderr)
+        return None
+    return level
+
+
+def _current_access() -> str:
+    acct = account.resolve()
+    return acct.access if acct is not None else account.SETTINGS["access"]["default"]
+
+
 def cmd_setup() -> int:
     ctx = account._CTX
     if ctx is None or not callable(getattr(ctx, "set_config", None)):
@@ -216,7 +299,8 @@ def cmd_setup() -> int:
         return EXIT_CONFIG
     print(f"Metabase account for the Hermes profile '{account.profile_name()}'")
     print("Best: an API key (Admin -> Settings -> Authentication -> API keys) in a group that may see only the")
-    print("databases and collections this agent needs. Otherwise a Metabase user of its own (not an admin).")
+    print("databases and collections this agent needs. Otherwise a Metabase user of its own. (An admin's key only")
+    print("for an agent that is to administer Metabase.)")
     print("Connect Metabase to your databases with a READ-ONLY database user: Metabase runs any SQL it is given.\n")
     url = input("Metabase URL (e.g. https://metabase.example.com): ").strip().rstrip("/")
     if not url.startswith(("https://", "http://")):
@@ -239,6 +323,10 @@ def cmd_setup() -> int:
             secrets[account.KEY_ENV] = key
     dbs = input("Databases it may query (names or ids, comma-separated; empty = all its user can query): ").strip()
     cols = input("Collections it may use (names or ids; empty = all its user can see): ").strip()
+    level = _ask_access()
+    if level is None:
+        return EXIT_USAGE
+    ctx.set_config("access", level)
     ctx.set_config("url", url)
     ctx.set_config("databases", dbs)
     ctx.set_config("collections", cols)
@@ -252,8 +340,11 @@ def cmd_setup() -> int:
         print(f"No credential yet: set {account.KEY_ENV} (or username + {account.PASSWORD_ENV}).", file=sys.stderr)
         return EXIT_CONFIG
     print("\nSaved: settings in plugins.entries.metabase.settings, the credential in this profile's .env.")
-    print("To allow only saved questions and dashboards (no SQL of its own):")
-    print("  hermes config set plugins.entries.metabase.settings.allow_sql false")
+    print("More switches, all in plugins.entries.metabase.settings (`hermes config set … true|false`):")
+    print("  allow_sql           its own SQL and queries (on)")
+    print("  allow_sharing       alerts, subscriptions, public links (off)")
+    print("  allow_data_changes  actions, transforms, model persistence (off)")
+    print("  allow_delete        delete permanently, not only to the trash (off)")
     print("Testing...\n")
     return run(["status"])
 
