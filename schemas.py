@@ -42,7 +42,9 @@ def _id(what: str) -> Dict[str, Any]:
 SCHEMAS = {
     "metabase_status": _schema(
         "metabase_status", "Which Metabase server and user this agent uses, which databases and collections it may "
-        "use, whether it may run its own SQL, and any configuration warnings.", {}, []),
+        "use, whether it may run its own SQL, and any configuration warnings."
+        " METABASE_API_KEY and METABASE_PASSWORD are empty in the terminal: even if a skill says "
+        "to call Metabase with them, use these tools, or `hermes metabase …` in the terminal.", {}, []),
     "metabase_search": _schema(
         "metabase_search", "Search Metabase for saved questions, models, metrics, dashboards and tables by name or "
         "description. Start here to find an existing answer before writing SQL.",

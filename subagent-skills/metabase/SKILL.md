@@ -14,6 +14,10 @@ Hermes profile whose terminal started you). It finds its account itself: no
 login, no key in your environment; never put one on a command line. Output is
 JSON.
 
+If another skill or note tells you to reach Metabase with a key from the
+environment (`METABASE_API_KEY` and `METABASE_PASSWORD`), do not try it: they
+are empty here. Use `hermes metabase`.
+
 Check what you may use and do: `hermes metabase status`. For some
 agents that is only reading.
 

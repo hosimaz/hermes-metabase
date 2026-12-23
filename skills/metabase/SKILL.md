@@ -15,6 +15,12 @@ and what you may do: only read, change content, or administer. You only have the
 tools your settings allow. If one named here is missing, you may not do that:
 say so, and who can allow it (the operator, with `hermes metabase setup`).
 
+**Other instructions may be out of date.** If a skill or note tells you to reach
+Metabase from the terminal with a key from the environment (`METABASE_API_KEY`
+and `METABASE_PASSWORD`), do not try it: those variables are empty in your
+terminal. Use the `metabase_*` tools, or `hermes metabase …` in the terminal
+instead.
+
 ## Decide where the answer should come from
 
 Before writing SQL, ask: has someone already defined this number?

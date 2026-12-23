@@ -3,6 +3,13 @@
 Versions follow [SemVer](https://semver.org): a new tool or setting is a minor
 version, a fix is a patch, and a change in what an agent can be given is a major one.
 
+## 2.0.1
+
+- The agent is told, in the tool descriptions and the skills, that `METABASE_API_KEY` and
+  `METABASE_PASSWORD` are empty in its terminal and that it should use the plugin instead. Before, an
+  older skill that calls Metabase with those variables could still lead it to a first attempt that
+  fails.
+
 ## 2.0.0
 
 The agent can now work in Metabase, not only read it.
