@@ -1,9 +1,10 @@
 """Metabase plugin for Hermes Agent: registration.
 
 Gives each Hermes profile its own Metabase account: agent tools to find and run
-saved questions and dashboards, read schemas and run read-only SQL; and, where a
-profile's settings allow it, to build questions, dashboards and collections, send
-alerts and subscriptions, and administer Metabase. All under database and
+saved questions and dashboards, read schemas and run read-only SQL; to build
+questions, dashboards and collections (unless ``access`` is ``read``); and, where a
+profile's settings allow it, to send alerts and subscriptions and administer
+Metabase. All under database and
 collection allowlists, with bounded results and an audit log; and ``hermes
 metabase …`` for the operator and the agent's coding sub-agents.
 

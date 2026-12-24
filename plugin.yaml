@@ -1,7 +1,7 @@
 name: metabase
 label: Metabase
 kind: standalone
-version: 2.0.3
+version: 2.0.4
 manifest_version: 2
 api_version: 1
 requires_hermes: ">=0.22.5"
@@ -10,11 +10,12 @@ homepage: https://github.com/hosimaz/hermes-metabase
 tags: [metabase, analytics, sql, bi]
 description: >
   Metabase for Hermes Agent: each profile gets its own Metabase account. Find and
-  run saved questions and dashboards, read schemas and run read-only SQL; and,
-  where the profile's settings allow it, create and manage questions, dashboards
-  and collections, alerts and subscriptions, people, permissions, databases and
-  settings. Read only until switched on, with database and collection allowlists,
-  an audit log, and `hermes metabase` commands for coding sub-agents.
+  run saved questions and dashboards, read schemas and run read-only SQL; create,
+  change and trash questions, dashboards and collections (on by default; the
+  setting `access: read` turns it off); and, where the profile's settings allow
+  it, manage alerts and subscriptions, people, permissions, databases and
+  settings. With database and collection allowlists, an audit log, and
+  `hermes metabase` commands for coding sub-agents.
 author: Hossein Mazrooei
 provides_tools:
   - metabase_status
