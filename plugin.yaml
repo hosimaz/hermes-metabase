@@ -1,7 +1,7 @@
 name: metabase
 label: Metabase
 kind: standalone
-version: 2.0.2
+version: 2.0.3
 manifest_version: 2
 api_version: 1
 requires_hermes: ">=0.22.5"
@@ -50,6 +50,8 @@ provides_tools:
   - metabase_save_database
   - metabase_save_metadata
   - metabase_settings
+provides_middleware:
+  - tool_execution
 # Per profile: settings in that profile's config.yaml (plugins.entries.metabase.settings),
 # the credential as METABASE_API_KEY (or username + METABASE_PASSWORD) in that profile's
 # .env. `hermes -p <profile> metabase setup` sets them. Nothing is required at install time.
