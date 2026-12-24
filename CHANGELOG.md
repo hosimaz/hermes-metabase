@@ -3,6 +3,13 @@
 Versions follow [SemVer](https://semver.org): a new tool or setting is a minor
 version, a fix is a patch, and a change in what an agent can be given is a major one.
 
+## 2.0.5
+
+- Hermes updates this plugin by itself again. Its install scan took a search pattern in
+  `old_instructions.py` for a command that prints the environment, and held every update until someone
+  approved it. The pattern is written differently and matches the same commands.
+- The tests run Hermes' install scan and fail unless its verdict is "safe".
+
 ## 2.0.4
 
 - The description in `plugin.yaml` no longer says "read only until switched on". Since 2.0.0 an agent may

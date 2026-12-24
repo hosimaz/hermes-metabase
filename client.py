@@ -27,7 +27,7 @@ import urllib.parse
 import urllib.request
 from typing import Any, Dict, Optional, Tuple
 
-VERSION = "2.0.4"
+VERSION = "2.0.5"
 _MAX_RESPONSE = 64 * 1024 * 1024
 _RETRY_GET = (429, 502, 503, 504)
 _RETRY_POST = (429, 503)
